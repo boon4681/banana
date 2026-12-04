@@ -109,6 +109,7 @@ New :: proc(opts: Init_Options = DEFAULT_OPTIONS) -> ^Window {
     node.freed_hook = _forget_freed_node
     input.set_clipboard_procs({get = PLATFORM.clipboard_get, set = PLATFORM.clipboard_set})
     PLATFORM.set_window_user_ptr(w.platform_state, cast(rawptr)(w))
+    DROP.enable(w)
     return w
 }
 
@@ -176,6 +177,7 @@ update :: proc(w: ^Window) -> bool {
         handle(w, ev)
     }
     clear(&w.queue)
+    input.drag_tick(&w.input, time.tick_now())
     _raw_mouse_sync()
     mouse.publish()
     sync_click_through(w)
@@ -427,6 +429,7 @@ free :: proc(w: ^Window) {
     if w == nil do return
     prev := scoped_current(w)
     SHELL.forget_window(w)
+    DROP.disable(w)
     disable_native_frame(w)
     if w.root != nil do w.root->free()
     painter.shutdown(w.painter)

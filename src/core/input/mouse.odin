@@ -36,8 +36,10 @@ on_mouse_move :: proc(im: ^Input_State, x, y: f32) {
     im.mouse_x = x
     im.mouse_y = y
 
+    if move_for_drag(im, x, y) do return
+
     if im.captured != nil {
-        ev := events.Mouse_Event{x = x, y = y, mods = im.mods}
+        ev := events.Mouse_Data{x = x, y = y, mods = im.mods}
         dispatch(im.captured, events.MOUSE_MOVE_EVENT, &ev)
         return
     }
@@ -91,13 +93,18 @@ on_mouse_down :: proc(im: ^Input_State, button: int, mods: events.Mods = {}) {
 
     if button == 0 && !down_cancelled do focus(im, focus_target(target))
 
-    if button == 0 && !down_cancelled && im.captured == nil {
+    drag := button == 0 && !down_cancelled && im.captured == nil && press_for_drag(im, target, im.mouse_x, im.mouse_y)
+    if button == 0 && !down_cancelled && im.captured == nil && !drag {
         selection_begin(im, im.mouse_x, im.mouse_y, time.tick_now())
     }
 }
 
 on_mouse_up :: proc(im: ^Input_State, button: int) {
     _active_input_state = im
+    if button == 0 && release_for_drag(im, im.mouse_x, im.mouse_y) {
+        im.captured = nil
+        return
+    }
     if button == 0 && im.selection.gesture.dragging {
         selection_extend(im, im.mouse_x, im.mouse_y)
         selection_end(im)

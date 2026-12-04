@@ -99,6 +99,7 @@ BaseNode :: struct {
     scroll:        ^Scroll_Port,
     focusable:     bool, // takes keyboard focus on click and in Tab order
     text_entry:    bool, // types text, so its focus is always shown
+    draggable:     bool, // a press and move start a drag of it, `draggable="true"` in markup
     // Which axes `clip_mode` constrains.
     clip_x:        bool,
     clip_y:        bool,

@@ -11,6 +11,9 @@ Input_State :: struct {
     focused:  ^Node, // node holding keyboard focus
     focus_visible: bool, // focus arrived by keyboard
     captured: ^Node, // node grabbing all pointer events while dragging, nil if none
+    dragged_over: ^Node, // node under a drag, nil over the bare window
+    dragging: bool, // a drag is over the window, files from outside or an element
+    element_drag: Element_Drag,
     mouse_x:  f32,
     mouse_y:  f32,
     mods:     events.Mods, // latest keyboard modifier state, stamped onto mouse events
@@ -34,6 +37,8 @@ forget :: proc(im: ^Input_State, n: ^Node) {
     if im.pressed == n do im.pressed = nil
     if im.focused == n do im.focused = nil
     if im.captured == n do im.captured = nil
+    if im.dragged_over == n do im.dragged_over = nil
+    forget_element_drag(im, n)
 
     s := &im.selection
     g := &s.gesture

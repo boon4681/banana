@@ -7,6 +7,19 @@ import "src:core/redraw"
 import "src:core/render"
 import "src:core/text"
 
+// the part of the window this frame repaint, nil when it's the whole window
+@(private="file", thread_local)
+_part: Maybe(redraw.Box)
+
+@(private="file", thread_local)
+_ghost: struct {
+    node: ^Node,
+    x:    f32,
+    y:    f32,
+}
+
+GHOST_OPACITY :: 0.6
+
 // paints a node tree in stacking order, back to front.
 // hit_test walk the same order front to back, change both together.
 draw :: proc(p: painter.Painter, root: ^Node) {
@@ -21,13 +34,31 @@ draw :: proc(p: painter.Painter, root: ^Node) {
     ctx := build(root)
     common.profile_end(.Build_Ctx, build_start)
     draw_ctx(p, &ctx)
+    if root.parent == nil do _draw_ghost(p)
     // clear only after the whole walk, text drawn later in this frame still need to see the new rows as dirty
     text.msdf_atlas_clear_dirty()
 }
 
-// the part of the window this frame repaint, nil when it's the whole window
-@(private="file", thread_local)
-_part: Maybe(redraw.Box)
+// paint node faded with its corner at x, y over everything, nil node stop it
+set_drag_ghost :: proc(n: ^Node, x, y: f32) {
+    _ghost = {node = n, x = x, y = y}
+}
+
+@(private="file")
+_draw_ghost :: proc(p: painter.Painter) {
+    n := _ghost.node
+    if n == nil || n.freed do return
+    _part = nil
+    fade := common.EffectFilter{}
+    for i in 0 ..< 4 do fade.color[i][i] = 1
+    fade.color[3][3] = GHOST_OPACITY
+    painter.push_transform(p, common.Transform{translate = {_ghost.x - n.rect.x, _ghost.y - n.rect.y}, scale = {1, 1}}, {0, 0})
+    painter.push_layer(p, extent(n, n.rect), fade)
+    ctx := build(n)
+    draw_ctx(p, &ctx)
+    painter.pop_layer(p)
+    painter.pop_transform(p)
+}
 
 // true when something drawn in r can touch the part being repainted
 @(private="file")
