@@ -399,7 +399,7 @@ _on_thumb_down :: proc(s: ^events.Event_Signal) {
     thumb := cast(^Node)s.current_target
     n, axis := _track_area(thumb)
     if n == nil do return
-    e := cast(^events.Mouse_Event)s.data
+    e := cast(^events.Mouse_Data)s.data
     n._drag_axis = axis
     if axis == .Vertical {
         n._drag_grab = e.y - n._v_thumb.rect.y
@@ -427,7 +427,7 @@ _on_track_down :: proc(s: ^events.Event_Signal) {
     track := cast(^Node)s.current_target
     n, axis := _track_area(track)
     if n == nil do return
-    e := cast(^events.Mouse_Event)s.data
+    e := cast(^events.Mouse_Data)s.data
     pointer := e.y if axis == .Vertical else e.x
 
     if .Shift in e.mods {
@@ -456,7 +456,7 @@ _on_track_down :: proc(s: ^events.Event_Signal) {
 @(private="file")
 _on_pointer_move :: proc(s: ^events.Event_Signal) {
     n := _area_from_signal(s)
-    e := cast(^events.Mouse_Event)s.data
+    e := cast(^events.Mouse_Data)s.data
     if n._track_axis != .None {
         n._track_pointer = {e.x, e.y}
         events.prevent_default(s)
@@ -509,7 +509,7 @@ _on_arrow_down :: proc(s: ^events.Event_Signal) {
     if n == nil do return
     a := _arrow_from_btn(n, btn)
     if a == nil do return
-    e := cast(^events.Mouse_Event)s.data
+    e := cast(^events.Mouse_Data)s.data
     if e.button != 0 do return
 
     _scroll_along(n, a.axis, a.dir * scroll.LINE_STEP)

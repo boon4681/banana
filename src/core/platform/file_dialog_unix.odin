@@ -5,12 +5,13 @@ import "core:fmt"
 import os "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "src:core/platform/file"
 
 @(private = "file")
 _file_dialog :: proc(w: ^Window, opts: File_Dialog_Options, callback: File_Dialog_Callback, user: rawptr) {
     paths := _unix_file_dialog(opts)
     files := make([]Dialog_File, len(paths), context.temp_allocator)
-    for path, i in paths do files[i] = {path = path, name = filepath.base(path)}
+    for path, i in paths do files[i] = file.register_path(path, filepath.base(path))
     callback(w, files, user)
 }
 

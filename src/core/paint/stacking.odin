@@ -23,6 +23,12 @@ Stacking_Context :: struct {
     bars:  []Pending,
 }
 
+@(private)
+Pending :: struct {
+    node:  ^Node,
+    clips: []^Node,
+}
+
 is_stacking_context :: proc(n: ^Node) -> bool {
     if n.parent == nil do return true
     if n.creates_stacking_context || n.z_index != 0 do return true
@@ -33,12 +39,6 @@ is_stacking_context :: proc(n: ^Node) -> bool {
 
 build :: proc(root: ^Node, allocator := context.temp_allocator) -> Stacking_Context {
     return build_ctx(root, nil, common.Mat3X3_IDENTITY, allocator)
-}
-
-@(private)
-Pending :: struct {
-    node:  ^Node,
-    clips: []^Node,
 }
 
 @(private)

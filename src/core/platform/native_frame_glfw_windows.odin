@@ -248,7 +248,7 @@ _apply_frame_change :: proc(self: ^Frame) {
         0,
         0,
         0,
-        win32.SWP_NOMOVE | win32.SWP_NOSIZE | win32.SWP_NOZORDER | win32.SWP_FRAMECHANGED,
+        win32.SWP_NOMOVE | win32.SWP_NOSIZE | win32.SWP_NOZORDER | win32.SWP_NOACTIVATE | win32.SWP_FRAMECHANGED,
     )
 }
 
@@ -363,7 +363,7 @@ _hit_test :: proc(hwnd: win32.HWND, lparam: win32.LPARAM) -> win32.LRESULT {
     if _node_contains(_frame.title_bar.caption_node, client_x, client_y) {
         if _secondary_button_down() do return win32.HTCLIENT
         if w != nil && w.input.hovered != nil {
-            ev := events.Mouse_Event{x = auto_cast x, y = auto_cast y, mods = w.input.mods}
+            ev := events.Mouse_Data{x = auto_cast x, y = auto_cast y, mods = w.input.mods}
             input.dispatch(w.input.hovered, events.MOUSE_LEAVE_EVENT, &ev)
         }
         return win32.HTCAPTION

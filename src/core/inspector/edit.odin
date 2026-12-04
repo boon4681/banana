@@ -93,7 +93,7 @@ input_field :: proc(placeholder: string, key: string) -> ^ui_input.Input {
 focus_node :: proc(w: ^platform.Window, target: ^node.BaseNode) {
     im := &w.input
     if im.focused == target do return
-    ev := events.Mouse_Event{}
+    ev := events.Mouse_Data{}
     if im.focused != nil do core_input.dispatch(im.focused, events.BLUR_EVENT, &ev)
     im.focused = target
     if target != nil do core_input.dispatch(target, events.FOCUS_EVENT, &ev)

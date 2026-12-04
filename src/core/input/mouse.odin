@@ -46,17 +46,17 @@ on_mouse_move :: proc(im: ^Input_State, x, y: f32) {
 
     if target != im.hovered {
         if im.hovered != nil {
-            ev := events.Mouse_Event{x = x, y = y, mods = im.mods}
+            ev := events.Mouse_Data{x = x, y = y, mods = im.mods}
             dispatch(im.hovered, events.MOUSE_LEAVE_EVENT, &ev)
         }
         if target != nil {
-            ev := events.Mouse_Event{x = x, y = y, mods = im.mods}
+            ev := events.Mouse_Data{x = x, y = y, mods = im.mods}
             dispatch(target, events.MOUSE_ENTER_EVENT, &ev)
         }
         im.hovered = target
     }
 
-    ev := events.Mouse_Event{x = x, y = y, mods = im.mods}
+    ev := events.Mouse_Data{x = x, y = y, mods = im.mods}
     result := dispatch(target, events.MOUSE_MOVE_EVENT, &ev)
     move_cancelled := result.cancelled
 
@@ -67,11 +67,11 @@ on_mouse_move :: proc(im: ^Input_State, x, y: f32) {
 on_mouse_leave :: proc(im: ^Input_State) {
     _active_input_state = im
     if im.captured != nil {
-        ev := events.Mouse_Event{x = im.mouse_x, y = im.mouse_y, mods = im.mods}
+        ev := events.Mouse_Data{x = im.mouse_x, y = im.mouse_y, mods = im.mods}
         dispatch(nil, events.MOUSE_LEAVE_EVENT, &ev)
         return
     }
-    ev := events.Mouse_Event{x = im.mouse_x, y = im.mouse_y, mods = im.mods}
+    ev := events.Mouse_Data{x = im.mouse_x, y = im.mouse_y, mods = im.mods}
     dispatch(im.hovered, events.MOUSE_LEAVE_EVENT, &ev)
     im.hovered = nil
 }
@@ -85,7 +85,7 @@ on_mouse_down :: proc(im: ^Input_State, button: int, mods: events.Mods = {}) {
     target := hit_test.hit_test(im.root, im.mouse_x, im.mouse_y)
     im.pressed = target
 
-    ev := events.Mouse_Event{x = im.mouse_x, y = im.mouse_y, button = button, mods = im.mods}
+    ev := events.Mouse_Data{x = im.mouse_x, y = im.mouse_y, button = button, mods = im.mods}
     result := dispatch(target, events.MOUSE_DOWN_EVENT, &ev)
     down_cancelled := result.cancelled
 
@@ -106,12 +106,12 @@ on_mouse_up :: proc(im: ^Input_State, button: int) {
     captured := im.captured
     target := captured
     if target == nil do target = hit_test.hit_test(im.root, im.mouse_x, im.mouse_y)
-    ev := events.Mouse_Event{x = im.mouse_x, y = im.mouse_y, button = button, mods = im.mods}
+    ev := events.Mouse_Data{x = im.mouse_x, y = im.mouse_y, button = button, mods = im.mods}
     dispatch(target, events.MOUSE_UP_EVENT, &ev)
 
     click_target := target if captured != nil else _common_ancestor(im.pressed, target)
     if button == 0 && (click_target != nil || (im.pressed == nil && target == nil)) {
-        ev := events.Mouse_Event{x = im.mouse_x, y = im.mouse_y, button = button, mods = im.mods}
+        ev := events.Mouse_Data{x = im.mouse_x, y = im.mouse_y, button = button, mods = im.mods}
         dispatch(click_target, events.MOUSE_CLICK_EVENT, &ev)
     }
     im.captured = nil
@@ -133,6 +133,6 @@ _common_ancestor :: proc(a, b: ^Node) -> ^Node {
 on_wheel :: proc(im: ^Input_State, dx, dy: f32) {
     _active_input_state = im
     target := hit_test.hit_test(im.root, im.mouse_x, im.mouse_y)
-    ev := events.Wheel_Event{x = im.mouse_x, y = im.mouse_y, delta_x = dx, delta_y = dy}
+    ev := events.Wheel_Data{x = im.mouse_x, y = im.mouse_y, delta_x = dx, delta_y = dy}
     dispatch(target, events.MOUSE_WHEEL_EVENT, &ev)
 }

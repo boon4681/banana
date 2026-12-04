@@ -139,3 +139,10 @@ emit_local :: proc(b: ^Bus, s: ^Event_Signal) -> (continue_walk: bool) {
     }
     return true
 }
+
+// true when anything listen for this event type
+has :: proc(b: ^Bus, type: string) -> bool {
+    if b == nil || b.listeners == nil do return false
+    list, ok := b.listeners[type]
+    return ok && len(list) > 0
+}

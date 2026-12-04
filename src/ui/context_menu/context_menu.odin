@@ -70,7 +70,7 @@ _picked :: proc(owner: ^Node, index: int) {
 @(private = "file")
 _on_down :: proc(s: ^events.Event_Signal) {
     n := cast(^Context_Menu)s.current_target
-    e := cast(^events.Mouse_Event)s.data
+    e := cast(^events.Mouse_Data)s.data
     if e.button != 1 || n.disabled do return
     popup.open(n, e.x, e.y, 160, n._items, -1, _picked)
     events.stop_propagation(s)

@@ -74,7 +74,7 @@ _set_text :: proc(n: ^Button, text: string) {
 @(private="file")
 _on_key :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
-    e := cast(^events.Key_Event)s.data
+    e := cast(^events.Key_Data)s.data
     if s.target != s.current_target || e.repeat do return
     if e.code != .Enter && e.code != .Space && e.code != .KP_Enter do return
     if n.onclick != nil do n->onclick()
@@ -127,7 +127,7 @@ _on_leave :: proc(s: ^events.Event_Signal) {
 
 @(private="file")
 _on_down :: proc(s: ^events.Event_Signal) {
-    e := cast(^events.Mouse_Event)s.data
+    e := cast(^events.Mouse_Data)s.data
     if e.button != 0 do return
     n := _from_signal(s)
     _show(n, n._hovered, true)
@@ -142,7 +142,7 @@ _on_up :: proc(s: ^events.Event_Signal) {
 @(private="file")
 _on_click :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
-    e := cast(^events.Mouse_Event)s.data
+    e := cast(^events.Mouse_Data)s.data
     if e.button != 0 do return
     if n.onclick != nil do n->onclick()
 }

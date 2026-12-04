@@ -14,7 +14,7 @@ focus :: proc(im: ^Input_State, target: ^Node, visible := false) {
     im.focus_visible = visible && target != nil
     if im.focused == target do return
     _active_input_state = im
-    ev := events.Mouse_Event{x = im.mouse_x, y = im.mouse_y, mods = im.mods}
+    ev := events.Mouse_Data{x = im.mouse_x, y = im.mouse_y, mods = im.mods}
     if im.focused != nil do dispatch(im.focused, events.BLUR_EVENT, &ev)
     im.focused = target
     if target != nil do dispatch(target, events.FOCUS_EVENT, &ev)

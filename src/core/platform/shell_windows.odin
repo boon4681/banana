@@ -237,7 +237,7 @@ _find_tray :: proc(id: win32.UINT) -> ^Tray {
 }
 
 @(private = "file")
-_push_tray :: proc(t: ^Tray, type: string, event: events.Tray_Event) {
+_push_tray :: proc(t: ^Tray, type: string, event: events.Tray_Data) {
     _push_event(t.window, TRAY{type = type, event = event})
 }
 

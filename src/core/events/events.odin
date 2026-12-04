@@ -26,13 +26,26 @@ WINDOW_CLOSE_REQUEST_EVENT :: "window:close-request"
 TRAY_CLICK_EVENT           :: "tray:click"
 TRAY_MENU_EVENT            :: "tray:menu"
 
+DRAG_START_EVENT           :: "dragstart"
+DRAG_EVENT                 :: "drag"
+DRAG_END_EVENT             :: "dragend"
+DRAG_ENTER_EVENT           :: "dragenter"
+DRAG_OVER_EVENT            :: "dragover"
+DRAG_LEAVE_EVENT           :: "dragleave"
+DROP_EVENT                 :: "drop"
+
+ANIMATION_START_EVENT      :: "animationstart"
+ANIMATION_ITERATION_EVENT  :: "animationiteration"
+ANIMATION_END_EVENT        :: "animationend"
+ANIMATION_CANCEL_EVENT     :: "animationcancel"
+
 // Backends translate their native codes to this; see platform/p_glfw.odin
 Key  :: binding.Key
 Mod  :: binding.Mod
 Mods :: binding.Mods
 
 // This is for "keydown", "keyup".
-Key_Event :: struct {
+Key_Data :: struct {
     code:   Key,
     key:    rune,
     mods:   Mods,
@@ -40,32 +53,91 @@ Key_Event :: struct {
 }
 
 // "textinput"
-Text_Event :: struct {
+Text_Data :: struct {
     codepoint: rune,
 }
 
 // "mousedown", "mouseup", "mousemove", "click", "mouseenter", "mouseleave"
-Mouse_Event :: struct {
-    x, y:   f32,
+Mouse_Data :: struct {
+    x:      f32,
+    y:      f32,
     button: int, // 0 = left, 1 = right, 2 = middle
     mods:   Mods,
 }
 
 // "tray:click", "tray:menu"
-Tray_Event :: struct {
+Tray_Data :: struct {
     button: int, // 0 = left, 1 = right
     item:   int, // id of the chosen Tray_Item
 }
 
 // "wheel"
-Wheel_Event :: struct {
-    x, y:    f32, // cursor position
+Wheel_Data :: struct {
+    x:       f32,
+    y:       f32, // cursor position
     delta_x: f32, // logical pixels; positive points up/left
     delta_y: f32,
 }
 
-Window_Resize_Event :: struct {
+Window_Resize_Data :: struct {
     width:  int,
     height: int,
     scale:  f32,
+}
+
+// "dragstart", "drag", "dragend" on the dragged element
+// "dragenter", "dragover", "dragleave", "drop" where it is over
+// drop only happen where "dragover" call prevent_default
+Drag_Data :: struct {
+    x:             f32,
+    y:             f32,
+    mods:          Mods,
+    data_transfer: ^Data_Transfer,
+}
+
+// "animationstart", "animationiteration", "animationend", "animationcancel"
+Animation_Data :: struct {
+    animation_name: string, // empty for an animation played from Odin
+    elapsed_time:   f32,    // seconds the animation had run, delay not counted
+}
+
+// an event is the signal it travel on plus what it carry, a listener build one from the signal
+Key_Event :: struct {
+    using base:    ^Event_Signal,
+    using payload: ^Key_Data,
+}
+
+Text_Event :: struct {
+    using base:    ^Event_Signal,
+    using payload: ^Text_Data,
+}
+
+Mouse_Event :: struct {
+    using base:    ^Event_Signal,
+    using payload: ^Mouse_Data,
+}
+
+Tray_Event :: struct {
+    using base:    ^Event_Signal,
+    using payload: ^Tray_Data,
+}
+
+Wheel_Event :: struct {
+    using base:    ^Event_Signal,
+    using payload: ^Wheel_Data,
+}
+
+Window_Resize_Event :: struct {
+    using base:    ^Event_Signal,
+    using payload: ^Window_Resize_Data,
+}
+
+Drag_Event :: struct {
+    using base:    ^Event_Signal,
+    using payload: ^Drag_Data,
+}
+
+Animation_Event :: struct {
+    using base:    ^Event_Signal,
+    using payload: ^Animation_Data,
 }

@@ -4,6 +4,7 @@ package platform
 import "base:runtime"
 import "core:fmt"
 import "core:strings"
+import "src:core/platform/file"
 import "src:polyfill"
 
 @(private = "file")
@@ -32,11 +33,11 @@ _file_dialog :: proc(w: ^Window, opts: File_Dialog_Options, callback: File_Dialo
 }
 
 @(private = "file")
-_on_picked :: proc(picked: []polyfill.Picked_File, user: rawptr) {
+_on_picked :: proc(picked: []polyfill.Web_File, user: rawptr) {
     pending := cast(^Pending_Dialog)user
     defer runtime.mem_free(pending)
     files := make([]Dialog_File, len(picked), context.temp_allocator)
-    for file, i in picked do files[i] = {name = file.name, data = file.data}
+    for web, i in picked do files[i] = file.register(web.name, "", web.type, web.size, web.id)
 
     prev := scoped_current(pending.window)
     defer restore_current(prev)

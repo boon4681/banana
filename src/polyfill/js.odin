@@ -3,18 +3,21 @@ package polyfill
 
 foreign import banana_env "banana_env"
 
-Picked_File :: struct {
+// browser File kept by the page, wasm only see its id and description
+Web_File :: struct {
+    id:   u32,
     name: string,
-    data: []byte,
+    type: string,
+    size: i64,
 }
 
-Files_Picked_Proc :: proc(files: []Picked_File, user: rawptr)
+Files_Picked_Proc :: proc(files: []Web_File, user: rawptr)
 
 @(private="file")
 Pending_Pick :: struct {
     callback: Files_Picked_Proc,
     user:     rawptr,
-    files:    [dynamic]Picked_File,
+    files:    [dynamic]Web_File,
 }
 
 @(private="file")
@@ -57,22 +60,11 @@ pick_files :: proc(folder, multiple: bool, accept: string, callback: Files_Picke
 }
 
 @(export)
-banana_file_dialog_file :: proc(id: u32, name_len: i32, data_len: i32) -> rawptr {
-    pick, ok := &_picks[id]
-    if !ok || name_len < 0 || data_len < 0 do return nil
-    buf := make([]byte, name_len + data_len)
-    append(&pick.files, Picked_File{name = string(buf[:name_len]), data = buf[name_len:]})
-    return raw_data(buf)
-}
-
-@(export)
-banana_file_dialog_done :: proc(id: u32) {
-    pick, ok := _picks[id]
-    if !ok do return
-    delete_key(&_picks, id)
-    defer {
-        for file in pick.files do delete(raw_data(file.name)[:len(file.name) + len(file.data)])
-        delete(pick.files)
-    }
-    pick.callback(pick.files[:], pick.user)
+banana_file_dialog_file :: proc(pick_id, file_id: u32, name_len, type_len: i32, size: f64) -> rawptr {
+    pick, ok := &_picks[pick_id]
+    if !ok do return nil
+    file, buf := _web_file(file_id, name_len, type_len, size)
+    if buf == nil do return nil
+    append(&pick.files, file)
+    return buf
 }

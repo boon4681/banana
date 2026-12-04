@@ -13,11 +13,8 @@ dispatch :: proc(target: ^Node, type: string, data: rawptr = nil) -> events.Even
 		window_target = state.window_target
 	}
 
-	s := events.Event_Signal {
-		type   = type,
-		target = target if target != nil else window_target,
-		data   = data,
-	}
+	s := events.signal(type, data)
+	s.target = target if target != nil else window_target
 
 	// With no node hit/focused, the Window itself is the target.
 	if target == nil {

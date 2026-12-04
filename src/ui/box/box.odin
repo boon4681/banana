@@ -57,8 +57,8 @@ _get_style :: proc(self: ^Box) -> ^Box_Style {
 @(private="file")
 _on_down :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
-    e: ^events.Mouse_Event = auto_cast(s.data)
-    if n.onmousedown != nil do n->onmousedown(e)
+    e := events.Mouse_Event{base = s, payload = auto_cast(s.data)}
+    if n.onmousedown != nil do n->onmousedown(&e)
 }
 
 @(private="file")

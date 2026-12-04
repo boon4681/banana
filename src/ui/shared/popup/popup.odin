@@ -149,7 +149,7 @@ _outside_down :: proc(s: ^events.Event_Signal) {
 
 @(private = "file")
 _key_down :: proc(s: ^events.Event_Signal) {
-    e := cast(^events.Key_Event)s.data
+    e := cast(^events.Key_Data)s.data
     if _open.menu == nil do return
     count := len(_open.menu.children)
     #partial switch e.code {

@@ -319,7 +319,7 @@ _pointer_guard :: proc(s: ^events.Event_Signal) {
 _key_guard :: proc(s: ^events.Event_Signal) {
     insp := _app
     if insp == nil || intrinsics.atomic_load(&insp.pick_mode) == 0 do return
-    e := cast(^events.Key_Event)s.data
+    e := cast(^events.Key_Data)s.data
     if e == nil || e.code != .Escape do return
     intrinsics.atomic_store(&insp.pick_mode, 0)
     intrinsics.atomic_store(&insp.hover_id, Node_Id(0))

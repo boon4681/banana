@@ -198,7 +198,7 @@ into_view :: proc(target: ^Node) {
 
 on_key :: proc(sig: ^events.Event_Signal) {
     n := cast(^Node)sig.current_target
-    e := cast(^events.Key_Event)sig.data
+    e := cast(^events.Key_Data)sig.data
     if n == nil || n.scroll == nil || sig.cancelled do return
     port := n.scroll
     // A text field moves its caret with the arrows, Home, End and Space.
@@ -340,7 +340,7 @@ _draw :: proc(n: ^Node) {
 
 on_wheel :: proc(sig: ^events.Event_Signal) {
     n := cast(^Node)sig.current_target
-    e := cast(^events.Wheel_Event)sig.data
+    e := cast(^events.Wheel_Data)sig.data
     if n == nil || n.scroll == nil do return
     view := n.scroll.viewport
     dx := clamp(-e.delta_x, -view.w, view.w)
@@ -371,7 +371,7 @@ _drag_to :: proc(n: ^Node, s: ^Scroller, axis: int, pointer: f32) {
 @(private)
 _on_down :: proc(sig: ^events.Event_Signal) {
     n := cast(^Node)sig.current_target
-    e := cast(^events.Mouse_Event)sig.data
+    e := cast(^events.Mouse_Data)sig.data
     s := of(n)
     if s == nil || e.button != 0 do return
     for axis in 0 ..< 2 {
@@ -397,7 +397,7 @@ _on_down :: proc(sig: ^events.Event_Signal) {
 @(private)
 _on_move :: proc(sig: ^events.Event_Signal) {
     n := cast(^Node)sig.current_target
-    e := cast(^events.Mouse_Event)sig.data
+    e := cast(^events.Mouse_Data)sig.data
     s := of(n)
     if s == nil do return
     if s.drag >= 0 {

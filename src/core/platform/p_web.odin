@@ -29,6 +29,13 @@ Web_State :: struct {
     clipboard: string,
 }
 
+// id of the canvas the window draws into
+@(private)
+_web_canvas :: proc(w: ^Window) -> string {
+    state: ^Web_State = auto_cast(w.platform_state)
+    return state.canvas if state != nil else DEFAULT_CANVAS
+}
+
 @(private = "file")
 _active: ^Web_State
 

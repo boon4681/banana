@@ -1,5 +1,8 @@
 package platform
 
+import "src:core/events"
+import "src:core/platform/file"
+
 File_Dialog_Mode :: enum {
     Open,
     Open_Folder,
@@ -20,12 +23,9 @@ File_Dialog_Options :: struct {
     file_name: string,
 }
 
-Dialog_File :: struct {
-    path: string,
-    name: string,
-    data: []byte,
-}
+Dialog_File :: file.File
 
+// files are yours, file_release each one when you are done, the slice itself die after the callback
 File_Dialog_Callback :: proc(w: ^Window, files: []Dialog_File, user: rawptr)
 
 File_Dialog_Interface :: struct {

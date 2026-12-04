@@ -286,7 +286,7 @@ _typing :: proc(p: ^Panel) -> bool {
 @(private = "file")
 _panel_key :: proc(s: ^events.Event_Signal) {
     p := _panel
-    e := cast(^events.Key_Event)s.data
+    e := cast(^events.Key_Data)s.data
     if p == nil || e == nil do return
     if e.code == .Escape {
         editor_end(p)

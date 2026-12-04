@@ -278,7 +278,7 @@ sync_size :: proc(w: ^Window) {
         w.frame_interval = _frame_interval()
         redraw.mark()
         render.RENDERER.resize(nw, nh)
-        resize_event := events.Window_Resize_Event {
+        resize_event := events.Window_Resize_Data {
             width  = nw,
             height = nh,
             scale  = next_scale,
@@ -331,13 +331,10 @@ _window_off :: proc(w: ^Window, type: string, callback: events.Callback) {
 
 @(private = "file")
 _emit_window :: proc(w: ^Window, type: string, data: rawptr = nil) -> events.Event_Signal {
-    signal := events.Event_Signal {
-        type           = type,
-        target         = w,
-        current_target = w,
-        phase          = .Target,
-        data           = data,
-    }
+    signal := events.signal(type, data)
+    signal.target = w
+    signal.current_target = w
+    signal.phase = .Target
     if w != nil do events.emit_local(&w.bus, &signal)
     return signal
 }

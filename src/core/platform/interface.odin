@@ -77,7 +77,7 @@ MOUSE_WHEEL   :: struct { dx, dy, x, y: f32 }
 KEY           :: struct { code: events.Key, key: rune, scancode, action: int, mods: events.Mods }
 TYPED         :: struct { codepoint: rune }
 FOCUS_CHANGED :: struct { focused: bool }
-TRAY          :: struct { type: string, event: events.Tray_Event }
+TRAY          :: struct { type: string, event: events.Tray_Data }
 
 EVENT :: union {
 	RESIZED,

@@ -12,6 +12,7 @@ import im "src:core/input"
 import "src:core/node"
 import "src:core/painter"
 import "src:core/platform"
+import "src:core/platform/file"
 import "src:core/text"
 import "src:ui/shared/text_edit"
 import "src:ui/text_node"
@@ -279,7 +280,7 @@ _on_blur :: proc(s: ^events.Event_Signal) {
 @(private = "file")
 _on_mouse_down :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
-    e := cast(^events.Mouse_Event)s.data
+    e := cast(^events.Mouse_Data)s.data
     if n.disabled {
         events.prevent_default(s)
         return
@@ -305,7 +306,7 @@ _on_mouse_move :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
     d := _data(n)
     if !d.dragging do return
-    e := cast(^events.Mouse_Event)s.data
+    e := cast(^events.Mouse_Data)s.data
     lx, ly := _local_point(n, d, e.x, e.y)
     text_edit.click(&d.ed, _metrics(n), lx, ly, true)
     _reset_blink(d)
@@ -338,7 +339,7 @@ _copy :: proc(d: ^_Data) {
 _on_key_down :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
     d := _data(n)
-    e := cast(^events.Key_Event)s.data
+    e := cast(^events.Key_Data)s.data
     if n.type == .File {
         #partial switch e.code {
         case .Enter, .KP_Enter, .Space:
@@ -414,7 +415,7 @@ _on_text_input :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
     if n.readonly || n.disabled || n.type == .File do return
     d := _data(n)
-    e := cast(^events.Text_Event)s.data
+    e := cast(^events.Text_Data)s.data
     if e.codepoint < 0x20 || e.codepoint == 0x7f do return
     buf, size := utf8.encode_rune(e.codepoint)
     if !_within_max_length(n, d, 1) do return
@@ -582,31 +583,23 @@ _on_picked :: proc(w: ^platform.Window, files: []platform.Dialog_File, user: raw
     picker := cast(^_Picker)user
     defer free(picker)
     n := picker.input
-    if n == nil do return
+    if n == nil {
+        for f in files do file.release(f)
+        return
+    }
     d := _data(n)
     d.picker = nil
     if len(files) == 0 do return
 
     _delete_files(d)
-    d.files = make([]File, len(files))
-    for f, i in files {
-        d.files[i] = {
-            path = strings.clone(f.path),
-            name = strings.clone(f.name),
-            data = slice.clone(f.data) if len(f.data) > 0 else nil,
-        }
-    }
+    d.files = slice.clone(files)
     n->damage()
     if n.onchange != nil do n->onchange("")
 }
 
 @(private = "file")
 _delete_files :: proc(d: ^_Data) {
-    for f in d.files {
-        delete(f.path)
-        delete(f.name)
-        delete(f.data)
-    }
+    for f in d.files do file.release(f)
     delete(d.files)
     d.files = nil
 }

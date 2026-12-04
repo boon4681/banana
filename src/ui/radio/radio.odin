@@ -103,13 +103,13 @@ _choose :: proc(n: ^Radio) {
 
 @(private = "file")
 _on_click :: proc(s: ^events.Event_Signal) {
-    e := cast(^events.Mouse_Event)s.data
+    e := cast(^events.Mouse_Data)s.data
     if e.button == 0 do _choose(auto_cast(s.current_target))
 }
 
 @(private = "file")
 _on_key :: proc(s: ^events.Event_Signal) {
-    e := cast(^events.Key_Event)s.data
+    e := cast(^events.Key_Data)s.data
     n := cast(^Radio)s.current_target
     if s.target != s.current_target do return
     #partial switch e.code {

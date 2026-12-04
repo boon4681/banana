@@ -101,7 +101,7 @@ _commit :: proc(n: ^Slider, value: f32) {
 }
 
 @(private = "file")
-_at_pointer :: proc(n: ^Slider, e: ^events.Mouse_Event) {
+_at_pointer :: proc(n: ^Slider, e: ^events.Mouse_Data) {
     x, _ := hit_test.to_local(n, e.x, e.y)
     span := max(n.rect.w - THUMB, 1)
     _commit(n, n.min + clamp((x - n.rect.x - THUMB * 0.5) / span, 0, 1) * (n.max - n.min))
@@ -110,7 +110,7 @@ _at_pointer :: proc(n: ^Slider, e: ^events.Mouse_Event) {
 @(private = "file")
 _on_down :: proc(s: ^events.Event_Signal) {
     n := cast(^Slider)s.current_target
-    e := cast(^events.Mouse_Event)s.data
+    e := cast(^events.Mouse_Data)s.data
     if e.button != 0 || n.disabled do return
     n._dragging = true
     input.capture_pointer(auto_cast n)
@@ -120,7 +120,7 @@ _on_down :: proc(s: ^events.Event_Signal) {
 @(private = "file")
 _on_move :: proc(s: ^events.Event_Signal) {
     n := cast(^Slider)s.current_target
-    if n._dragging do _at_pointer(n, cast(^events.Mouse_Event)s.data)
+    if n._dragging do _at_pointer(n, cast(^events.Mouse_Data)s.data)
 }
 
 @(private = "file")
@@ -134,7 +134,7 @@ _on_up :: proc(s: ^events.Event_Signal) {
 @(private = "file")
 _on_key :: proc(s: ^events.Event_Signal) {
     n := cast(^Slider)s.current_target
-    e := cast(^events.Key_Event)s.data
+    e := cast(^events.Key_Data)s.data
     if s.target != s.current_target || n.disabled do return
     unit := n.step if n.step > 0 else (n.max - n.min) / 100
     #partial switch e.code {

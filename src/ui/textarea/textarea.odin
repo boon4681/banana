@@ -250,7 +250,7 @@ _on_blur :: proc(s: ^events.Event_Signal) {
 @(private = "file")
 _on_mouse_down :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
-    e := cast(^events.Mouse_Event)s.data
+    e := cast(^events.Mouse_Data)s.data
     if n.disabled {
         events.prevent_default(s)
         return
@@ -271,7 +271,7 @@ _on_mouse_move :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
     d := _data(n)
     if !d.dragging do return
-    e := cast(^events.Mouse_Event)s.data
+    e := cast(^events.Mouse_Data)s.data
     lx, ly := _local_point(n, d, e.x, e.y)
     text_edit.click(&d.ed, _metrics(n), lx, ly, true)
     _reset_blink(d)
@@ -297,7 +297,7 @@ _max_scroll_y :: proc(n: ^Textarea, d: ^_Data) -> f32 {
 _on_wheel :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
     d := _data(n)
-    e := cast(^events.Wheel_Event)s.data
+    e := cast(^events.Wheel_Data)s.data
     max_scroll := _max_scroll_y(n, d)
     before := d.scroll_y
     d.scroll_y = clamp(d.scroll_y - e.delta_y, 0, max_scroll)
@@ -326,7 +326,7 @@ _copy :: proc(d: ^_Data) {
 _on_key_down :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
     d := _data(n)
-    e := cast(^events.Key_Event)s.data
+    e := cast(^events.Key_Data)s.data
     ctrl := .Ctrl in e.mods || .Super in e.mods
     shift := .Shift in e.mods
 
@@ -398,7 +398,7 @@ _on_text_input :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
     if n.readonly || n.disabled do return
     d := _data(n)
-    e := cast(^events.Text_Event)s.data
+    e := cast(^events.Text_Data)s.data
     if e.codepoint < 0x20 || e.codepoint == 0x7f do return
     buf, size := utf8.encode_rune(e.codepoint)
     if !_within_max_length(n, d, 1) do return
