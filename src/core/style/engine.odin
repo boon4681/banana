@@ -342,9 +342,9 @@ compute_values :: proc(e: ^Engine, target, parent: ^Record, winning: ^[Property]
     for p in order {
         v := keyword(.Unset)
         if d := winning[p]; d != nil {
-            if resolved, ok := resolve(c, p, d^); ok && (d.variable == "" && len(d.vars) == 0 || valid_value(p, resolved)) {
+            if resolved, ok := resolve(c, p, d^); ok && (!substituted(d^) && len(d.vars) == 0 || valid_value(p, resolved)) {
                 v = resolved
-                if v.kind == .Length && (d.variable != "" || d.value.unit != .Px) { target.relative += {p} }
+                if v.kind == .Length && (substituted(d^) || d.value.unit != .Px) { target.relative += {p} }
             }
         }
         if v.kind == .Keyword && (v.keyword == .Initial || v.keyword == .Inherit || v.keyword == .Unset) {

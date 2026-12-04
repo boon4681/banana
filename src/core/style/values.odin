@@ -203,7 +203,7 @@ set_font_metrics :: proc(e: ^Engine, metrics: Font_Metrics_Proc, data: rawptr = 
     e.dirty = true
 }
 
-// tell the engine the viewport size, root font size and reduced motion that css resolve against
+// tell the engine the viewport size, root font size, reduced motion and color scheme that css resolve against
 // safe to call every frame, it only restyle when something actually change
 set_environment :: proc(e: ^Engine, environment: Environment) -> Error {
     // NaN, inf or a negative size would poison every vw, vh, rem and media query
@@ -225,6 +225,7 @@ media_matches :: proc(env: Environment, tests: []Media_Test) -> bool {
         case .Portrait: matches = env.height >= env.width
         case .Landscape: matches = env.width > env.height
         case .Reduced_Motion: matches = env.reduced_motion
+        case .Dark: matches = env.dark
         }
         if matches == test.negate { return false }
     }

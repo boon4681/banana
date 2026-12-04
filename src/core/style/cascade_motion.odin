@@ -36,7 +36,7 @@ valid_frames :: proc(frames: []Keyframe, computed_only: bool) -> bool {
             if d.important { return false }
             if v.kind == .Keyword && (v.keyword == .Initial || v.keyword == .Inherit || v.keyword == .Unset) { return false }
             if computed_only && ((v.kind == .Length && v.unit != .Px && v.unit != .Percent && v.unit != .Calc) || (v.kind == .Keyword && v.keyword == .Current_Color)) { return false }
-            if computed_only && (d.variable != "" || len(d.vars) > 0) { return false }
+            if computed_only && (substituted(d) || len(d.vars) > 0) { return false }
             if computed_only && v.unit == .Calc { for coefficient, unit in d.calc { if coefficient != 0 && unit != .Px && unit != .Percent { return false } } }
         }
     }
@@ -198,6 +198,6 @@ keyframe_value :: proc(e: ^Engine, node, parent: ^Record, d: Declaration, underl
     c := Context{e = e, node = node, parent = parent, scope = node, presentation = true}
     v = resolve(c, d.property, d) or_return
     if v.kind == .Keyword && v.keyword == .Current_Color { v = underlying[.Color] }
-    return v, d.variable == "" || valid_value(d.property, v)
+    return v, !substituted(d) || valid_value(d.property, v)
 }
 

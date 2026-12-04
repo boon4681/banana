@@ -303,6 +303,8 @@ Keyword :: enum u8 {
     Area,
     Sticky,
     Thin,
+    Top,
+    Bottom,
 }
 Value :: struct {
     color:   [4]f32,
@@ -395,6 +397,15 @@ Declaration :: struct {
     // when set this is var(variable) and value become the fallback if has_fallback
     variable:     string,
     has_fallback: bool,
+    // set when the compiler cant tell which part of a shorthand each var() fill
+    // the engine read the shorthand again once the vars have values, slot count its parts in the order css write them
+    shorthand:    Shorthand_Kind,
+    slot:         u8,
+    // the written shorthand, a custom property that hold more than one value,
+    // a var() whose fallback is another var(), or the two colors of mix
+    tokens:       []Token,
+    // set when a color-mix() has a var() or currentColor, so only the engine know its colors
+    mix:          Color_Mix,
     vars:         []Calc_Var,     // only when value is CALC
     math:         []Math_Op,      // only when value is MATH
     transform:    []Transform_Op, // only when value is TRANSFORM
@@ -404,13 +415,59 @@ Declaration :: struct {
     gradient:     Gradient,       // only when value is GRADIENT
     filter:       Filter,         // only when value is FILTER
 }
+// one value written in a shorthand or a custom property, made by the css compiler
+// slash and comma stand between values and hold none themselves
+// empty_fallback is var(--x, ), where a missing var put nothing at all
+Token :: struct {
+    declaration:    Declaration,
+    fallback:       []Token,
+    slash:          bool,
+    comma:          bool,
+    empty_fallback: bool,
+}
+// how the engine read a shorthand's tokens, several css shorthands share one
+Shorthand_Kind :: enum u8 { None, Box, Radius, Corner, Pair, Translate, Scrollbar_Color, Place_Items, Background, Border, Outline, Flex, Flex_Flow, Shadow_List, Text_Decoration, Origin, Grid_Lines, Grid_Area }
+// a css shorthand, and the longhands each of its parts set in the order css write them
+Shorthand :: struct { name: string, kind: Shorthand_Kind, parts: [][]Property }
+
+// how much of each color a color-mix() take and where it blend them, made by the css compiler
+// a negative percent is one css left out
+Color_Mix :: struct {
+    space:    Mix_Space,
+    hue:      Hue_Method,
+    percents: [2]f32,
+}
+
+// the color space a color-mix() blend in, None mean the declaration is no mix
+Mix_Space :: enum u8 {
+    None,
+    Srgb,
+    Srgb_Linear,
+    Oklab,
+    Oklch,
+    Lab,
+    Lch,
+    Hsl,
+    Hwb,
+    Xyz_D65,
+    Xyz_D50,
+}
+
+// which way round the hue wheel a polar color space blend
+Hue_Method :: enum u8 {
+    Shorter,
+    Longer,
+    Increasing,
+    Decreasing,
+}
 // name keep the leading dashes and declaration.property is ignored
 Custom_Declaration :: struct { name: string, declaration: Declaration }
 // @font-face
 Font_Face   :: struct { family, source: string }
-Environment :: struct { width, height: f32, root_font_size: f32, reduced_motion: bool }
+// dark is the color scheme the user picked, what prefers-color-scheme: dark ask about
+Environment :: struct { width, height: f32, root_font_size: f32, reduced_motion: bool, dark: bool }
 Media_Test :: struct {
-    feature: enum { Min_Width, Max_Width, Min_Height, Max_Height, Portrait, Landscape, Reduced_Motion },
+    feature: enum { Min_Width, Max_Width, Min_Height, Max_Height, Portrait, Landscape, Reduced_Motion, Dark },
     value:   f32,
     negate:  bool,
 }

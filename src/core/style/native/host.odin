@@ -7,6 +7,7 @@ import "core:strings"
 import style ".."
 import "src:core/node"
 import "src:core/common"
+import "src:core/events"
 import "src:core/text"
 import "src:core/input"
 import "src:core/hit_test"
@@ -36,10 +37,11 @@ Pseudo_Styles :: [style.Pseudo_Element]^style.Computed_Style
 // multiply your colors by alpha, it's the opacity and it's 0 when hidden
 Paint_Proc :: proc(n: ^node.BaseNode, c: style.Computed_Style, alpha: f32, pseudo: Pseudo_Styles)
 // dom event names the host dispatch for transitions and animations
-// the event data is a ^style.Motion_Event, only valid during the dispatch
+// transitions carry a ^style.Motion_Event and animations a ^events.Animation_Data, only valid during the dispatch
 MOTION_EVENT_TYPES :: [style.Motion_Event_Kind]string{
     .Transition_Run = "transitionrun", .Transition_Start = "transitionstart", .Transition_End = "transitionend", .Transition_Cancel = "transitioncancel",
-    .Animation_Start = "animationstart", .Animation_Iteration = "animationiteration", .Animation_End = "animationend", .Animation_Cancel = "animationcancel",
+    .Animation_Start = events.ANIMATION_START_EVENT, .Animation_Iteration = events.ANIMATION_ITERATION_EVENT,
+    .Animation_End = events.ANIMATION_END_EVENT, .Animation_Cancel = events.ANIMATION_CANCEL_EVENT,
 }
 // states only the component know, like :disabled and :checked
 States_Proc :: proc(n: ^node.BaseNode) -> style.State_Set
@@ -376,7 +378,7 @@ flush :: proc(h: ^Host, now: f64 = 0) -> ([]style.Change, style.Error) {
     load_font_faces(h)
     changes, err := style.update(h.engine, now)
     if err != .None { return nil, err }
-    events := slice.clone(style.motion_events(h.engine), context.temp_allocator)
+    motion := slice.clone(style.motion_events(h.engine), context.temp_allocator)
     if len(changes) > 0 || h.reapply {
         for change in changes { h.bindings[change.node].restyled = true }
         for id, b in h.bindings {
@@ -426,8 +428,16 @@ flush :: proc(h: ^Host, now: f64 = 0) -> ([]style.Change, style.Error) {
         hit_test.invalidate()
     }
     types := MOTION_EVENT_TYPES
-    for &event in events {
-        if b, bound := h.bindings[event.node]; bound { input.dispatch(b.node, types[event.kind], &event) }
+    for &event in motion {
+        b, bound := h.bindings[event.node]
+        if !bound { continue }
+        switch event.kind {
+        case .Transition_Run, .Transition_Start, .Transition_End, .Transition_Cancel:
+            input.dispatch(b.node, types[event.kind], &event)
+        case .Animation_Start, .Animation_Iteration, .Animation_End, .Animation_Cancel:
+            data := events.Animation_Data{animation_name = event.name, elapsed_time = event.elapsed}
+            input.dispatch(b.node, types[event.kind], &data)
+        }
     }
     return changes, .None
 }

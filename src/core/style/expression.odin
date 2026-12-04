@@ -73,6 +73,14 @@ valid_transform :: proc(ops: []Transform_Op) -> bool {
 @(private)
 valid_declaration :: proc(d: Declaration, defaults := false, custom := false) -> bool {
     if defaults && d.important { return false }
+    if int(d.shorthand) >= len(Shorthand_Kind) { return false }
+    if int(d.mix.space) >= len(Mix_Space) || int(d.mix.hue) >= len(Hue_Method) { return false }
+    if d.mix.space != .None {
+        for percent in d.mix.percents { if !finite(percent) || percent > 100 { return false } }
+        return d.shorthand == .None && (custom || is_color(d.property)) && len(d.tokens) == 2 && valid_tokens(d.tokens, 0)
+    }
+    if d.shorthand != .None { return !custom && int(d.slot) < shorthand_slots(d.shorthand) && valid_tokens(d.tokens, 0) }
+    if len(d.tokens) > 0 { return valid_tokens(d.tokens, 0) }
     if d.variable != "" && !d.has_fallback { return true }
     v := d.value
     if custom {
@@ -83,6 +91,23 @@ valid_declaration :: proc(d: Declaration, defaults := false, custom := false) ->
     if v.kind == .Length && v.unit == .Calc && (!valid_terms(p, d.calc) || !valid_vars(d.vars)) { return false }
     if v.kind == .Length && v.unit == .Math && !valid_math(p, d.math) { return false }
     if v.kind == .Transform && !valid_transform(d.transform) { return false }
+    return true
+}
+// its value come out of var() or a mix, so the cascade has to check the type after resolve
+@(private)
+substituted :: proc(d: Declaration) -> bool {
+    return d.variable != "" || d.shorthand != .None || len(d.tokens) > 0
+}
+@(private)
+valid_tokens :: proc(tokens: []Token, depth: int) -> bool {
+    if len(tokens) == 0 || len(tokens) > MAX_TOKENS || depth > MAX_DEPTH { return false }
+    for t in tokens {
+        if t.slash || t.comma { continue }
+        d := t.declaration
+        if d.shorthand != .None || len(d.tokens) > 0 || !valid_declaration(d, custom = true) { return false }
+        if len(t.fallback) > 0 && (d.variable == "" || !valid_tokens(t.fallback, depth+1)) { return false }
+        if t.empty_fallback && (d.variable == "" || len(t.fallback) > 0) { return false }
+    }
     return true
 }
 @(private)
@@ -130,6 +155,7 @@ clone_declaration :: proc(e: ^Engine, input: Declaration) -> Declaration {
     d.gradient = {}
     d.variable = strings.clone(d.variable)
     if d.variable != "" { custom_index(e, d.variable) }
+    d.tokens = clone_tokens(e, input.tokens)
     d.vars = clone_vars(e, d.vars)
     d.math = nil
     if len(input.math) > 0 {
@@ -149,9 +175,29 @@ clone_declaration :: proc(e: ^Engine, input: Declaration) -> Declaration {
 @(private)
 free_declaration :: proc(d: Declaration) {
     delete(d.source.file); delete(d.variable)
+    free_tokens(d.tokens)
     free_vars(d.vars)
     for op in d.math { free_vars(op.vars) }
     delete(d.math); delete(d.transform)
+}
+@(private)
+clone_tokens :: proc(e: ^Engine, input: []Token) -> []Token {
+    if len(input) == 0 { return nil }
+    output := make([]Token, len(input))
+    for t, i in input {
+        output[i] = t
+        output[i].declaration = clone_declaration(e, t.declaration)
+        output[i].fallback = clone_tokens(e, t.fallback)
+    }
+    return output
+}
+@(private)
+free_tokens :: proc(tokens: []Token) {
+    for t in tokens {
+        free_declaration(t.declaration)
+        free_tokens(t.fallback)
+    }
+    delete(tokens)
 }
 @(private)
 clone_declarations :: proc(e: ^Engine, input: []Declaration) -> []Declaration {
@@ -313,7 +359,10 @@ resolve_transform :: proc(c: Context, ops: []Transform_Op) -> (v: Value, ok: boo
 }
 @(private)
 resolve :: proc(c: Context, p: Property, d: Declaration, depth := 0) -> (v: Value, ok: bool) {
-    if depth > 16 { return {}, false }
+    if depth > MAX_DEPTH { return {}, false }
+    if d.shorthand != .None { return resolve_shorthand(c, p, d, depth) }
+    if d.mix.space != .None { return resolve_mix(c, p, d, depth) }
+    if len(d.tokens) > 0 { return resolve_single_token(c, p, d, depth) }
     if d.variable != "" {
         if ref, found := custom_lookup(c, d.variable); found {
             inner := c
