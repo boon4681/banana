@@ -140,6 +140,6 @@ _common_ancestor :: proc(a, b: ^Node) -> ^Node {
 on_wheel :: proc(im: ^Input_State, dx, dy: f32) {
     _active_input_state = im
     target := hit_test.hit_test(im.root, im.mouse_x, im.mouse_y)
-    ev := events.Wheel_Data{x = im.mouse_x, y = im.mouse_y, delta_x = dx, delta_y = dy}
+    ev := events.Wheel_Data{x = im.mouse_x, y = im.mouse_y, delta_x = dx, delta_y = dy, mods = im.mods}
     dispatch(target, events.MOUSE_WHEEL_EVENT, &ev)
 }

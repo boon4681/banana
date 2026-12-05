@@ -77,6 +77,7 @@ Wheel_Data :: struct {
     y:       f32, // cursor position
     delta_x: f32, // logical pixels; positive points up/left
     delta_y: f32,
+    mods:    Mods,
 }
 
 Window_Resize_Data :: struct {
