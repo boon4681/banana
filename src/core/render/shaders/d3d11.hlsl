@@ -149,6 +149,8 @@ float4 ps_quad(V2P i) : SV_Target {
         c.a *= edge_coverage(i.uv);
     } else if (mode == 6) {
         c.a *= 1.0 - smoothstep(inner, 1.0, length(i.uv));
+    } else if (mode == 7) {
+        c.rgb = c.a > 0.0 ? c.rgb / c.a : float3(0.0, 0.0, 0.0);
     }
     if (u_clip_count > 0) c.a *= clip_coverage(i.pos.xy);
     c.rgb = srgb_to_linear(c.rgb);

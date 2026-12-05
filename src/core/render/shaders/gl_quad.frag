@@ -84,6 +84,8 @@ void main() {
 		c.a *= edge_coverage();
 	} else if (mode == 6) {
 		c.a *= 1.0 - smoothstep(v_inner, 1.0, length(v_uv));
+	} else if (mode == 7) {
+		c.rgb = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
 	}
 	if (u_clip_count > 0) c.a *= clip_coverage();
 	c.rgb = srgb_to_linear(c.rgb);
