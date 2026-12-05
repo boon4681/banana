@@ -189,11 +189,12 @@ _add :: proc(self: ^Node, kids: ..^Node) -> ^Node {
 }
 
 @(private="file")
-_scroll_along :: proc(n: ^Scroll_Area, axis: _Axis, delta: f32) {
-    if axis == .Vertical {
-        scroll.by(n, 0, delta)
+_scroll_along :: proc(n: ^Scroll_Area, axis: _Axis, delta: f32, smooth := false) {
+    step := [2]f32{0, delta} if axis == .Vertical else [2]f32{delta, 0}
+    if smooth {
+        scroll.smooth_by(n, step.x, step.y)
     } else {
-        scroll.by(n, delta, 0)
+        scroll.by(n, step.x, step.y)
     }
 }
 
@@ -347,6 +348,11 @@ _page_step :: proc(n: ^Scroll_Area, axis: _Axis) -> f32 {
 
 @(private="file")
 _track_pointer_is_active :: proc(n: ^Scroll_Area) -> bool {
+    track := n._v_track.rect if n._track_axis == .Vertical else n._h_track.rect
+    p := n._track_pointer
+    if p.x < track.x || p.y < track.y || p.x >= track.x + track.w || p.y >= track.y + track.h {
+        return false
+    }
     if n._track_axis == .Vertical {
         if n._track_direction > 0 do return n._track_pointer.y >= n._v_thumb.rect.y + n._v_thumb.rect.h
         return n._track_pointer.y < n._v_thumb.rect.y
@@ -400,6 +406,7 @@ _on_thumb_down :: proc(s: ^events.Event_Signal) {
     n, axis := _track_area(thumb)
     if n == nil do return
     e := cast(^events.Mouse_Data)s.data
+    if e.button != 0 do return
     n._drag_axis = axis
     if axis == .Vertical {
         n._drag_grab = e.y - n._v_thumb.rect.y
@@ -428,6 +435,7 @@ _on_track_down :: proc(s: ^events.Event_Signal) {
     n, axis := _track_area(track)
     if n == nil do return
     e := cast(^events.Mouse_Data)s.data
+    if e.button != 0 do return
     pointer := e.y if axis == .Vertical else e.x
 
     if .Shift in e.mods {
@@ -442,7 +450,7 @@ _on_track_down :: proc(s: ^events.Event_Signal) {
 
     thumb_start := n._v_thumb.rect.y if axis == .Vertical else n._h_thumb.rect.x
     direction: f32 = -1 if pointer < thumb_start else 1
-    _scroll_along(n, axis, direction * _page_step(n, axis))
+    _scroll_along(n, axis, direction * _page_step(n, axis), smooth = true)
     n._track_axis = axis
     n._track_direction = direction
     n._track_pointer = {e.x, e.y}
@@ -512,7 +520,7 @@ _on_arrow_down :: proc(s: ^events.Event_Signal) {
     e := cast(^events.Mouse_Data)s.data
     if e.button != 0 do return
 
-    _scroll_along(n, a.axis, a.dir * scroll.LINE_STEP)
+    _scroll_along(n, a.axis, a.dir * scroll.LINE_STEP, smooth = true)
     n._arrow_axis = a.axis
     n._arrow_direction = a.dir
     n._arrow_started = time.tick_now()

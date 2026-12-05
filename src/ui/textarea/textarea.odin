@@ -298,6 +298,7 @@ _on_wheel :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
     d := _data(n)
     e := cast(^events.Wheel_Data)s.data
+    if .Shift in e.mods && e.delta_x == 0 do return
     max_scroll := _max_scroll_y(n, d)
     before := d.scroll_y
     d.scroll_y = clamp(d.scroll_y - e.delta_y, 0, max_scroll)
@@ -418,7 +419,7 @@ _draw_field :: proc(n: ^Textarea) {
     radius := node.Resolve_Corner_Radius(n)
     painter.decoration_under(p, n.rect, radius, st.decoration)
     painter.rect(p, n.rect, st.background, radius)
-    painter.decoration_fill(p, n.rect, radius, st.decoration)
+    painter.decoration_fill(p, n.rect, node.padding_box(n), radius, st.decoration)
     edge := st.border_color
     if d.focused && st.border_focus_color != {} do edge = st.border_focus_color
     painter.border_sides(p, n.rect, edge, st.border_width, radius)

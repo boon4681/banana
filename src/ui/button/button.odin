@@ -160,7 +160,7 @@ _draw :: proc(n: ^Button) {
     p := painter.get()
     painter.decoration_under(p, n.rect, radius, st.decoration)
     painter.rect(p, n.rect, bg, radius)
-    painter.decoration_fill(p, n.rect, radius, st.decoration)
+    painter.decoration_fill(p, n.rect, node.padding_box(n), radius, st.decoration)
     painter.border_sides(p, n.rect, st.border_color, st.border_width, radius)
     painter.decoration_over(p, n.rect, radius, st.decoration)
 }

@@ -4,6 +4,7 @@ import "core:math"
 import "core:strings"
 import "core:unicode"
 import "src:core/common"
+import "src:core/telemetry"
 import "src:core/input"
 import "src:core/node"
 import "src:core/painter"
@@ -26,6 +27,7 @@ _Text_Data :: struct {
     shaped_font:   ^text.Font_Set, // font the current shaping was done with
     shaped_weight: text.FontWeight,
     shaped_transform: node.Text_Transform,
+    shaped_white_space: node.White_Space,
     shaped_spacing: f32,
     shaped_fit:     f32,
 
@@ -101,6 +103,8 @@ _get_text :: proc(self: ^Text_Node) -> string {
 
 @(private = "file")
 _set_text :: proc(self: ^Text_Node, s: string) {
+    previous := telemetry.owner_enter(self.telemetry_id)
+    defer telemetry.owner_leave(previous)
     d := _data(self)
     if d.str == s do return
     delete(d.str)
@@ -230,25 +234,28 @@ _ensure_shaped :: proc(self: ^Text_Node, st: node.Text_Style) {
     spacing := st.letter_spacing / st.font_size if st.font_size > 0 else 0
     fit := _ellipsis_width_em(self, st)
     if d.shaped_font == font && d.shaped_weight == weight && d.shaped_transform == st.transform &&
-       d.shaped_spacing == spacing && d.shaped_fit == fit {
+       d.shaped_white_space == st.white_space && d.shaped_spacing == spacing && d.shaped_fit == fit {
         return
     }
-    shown := _transformed(d.str, st.transform)
+    spaces := _spaces(st.white_space)
+    shown := _transformed(_line_feeds(d.str, st.white_space), st.transform)
     text.shaped_destroy(&d.shaped)
-    d.shaped = text.shape(font, shown, weight)
+    d.shaped = text.shape(font, shown, weight, spaces = spaces)
     _space_letters(&d.shaped, spacing)
     if fit > 0 && _shaped_width(&d.shaped) > fit {
         dots := text.shape(font, "…", weight, context.temp_allocator)
         _space_letters(&dots, spacing)
         cut := _fit_prefix(&d.shaped, fit - _shaped_width(&dots))
-        clipped := strings.concatenate({strings.trim_right_space(shown[:cut]), "…"}, context.temp_allocator)
+        kept := shown[:cut] if spaces != .Collapse else strings.trim_right_space(shown[:cut])
+        clipped := strings.concatenate({kept, "…"}, context.temp_allocator)
         text.shaped_destroy(&d.shaped)
-        d.shaped = text.shape(font, clipped, weight)
+        d.shaped = text.shape(font, clipped, weight, spaces = spaces)
         _space_letters(&d.shaped, spacing)
     }
     d.shaped_font = font
     d.shaped_weight = weight
     d.shaped_transform = st.transform
+    d.shaped_white_space = st.white_space
     d.shaped_spacing = spacing
     d.shaped_fit = fit
     _invalidate_layout(d)
@@ -265,10 +272,17 @@ _min_content :: proc(self: ^Text_Node) -> (size: [2]f32) {
     }
     size.y = f32(len(lines)) * line
     if !_wraps(st) {
-        if st.overflow != .Ellipsis do size.x = _shaped_width(&d.shaped) * st.font_size
+        if st.overflow != .Ellipsis {
+            for l in lines {
+                size.x = max(size.x, l.width)
+            }
+            size.x *= st.font_size
+        }
         return
     }
-    for word in d.shaped.words do size.x = max(size.x, word.width)
+    for word in d.shaped.words {
+        size.x = max(size.x, word.width + (word.space_width if word.space_kept && !word.space_hangs else 0))
+    }
     size.x *= st.font_size
     return
 }
@@ -276,6 +290,36 @@ _min_content :: proc(self: ^Text_Node) -> (size: [2]f32) {
 @(private = "file")
 _wraps :: proc(st: node.Text_Style) -> bool {
     return st.white_space != .No_Wrap && st.white_space != .Pre
+}
+
+@(private = "file")
+_spaces :: proc(white_space: node.White_Space) -> text.Spaces {
+    #partial switch white_space {
+    case .Pre:
+        return .Preserve
+    case .Pre_Wrap:
+        return .Preserve_Hanging
+    case .Break_Spaces:
+        return .Break
+    }
+    return .Collapse
+}
+
+@(private)
+_line_feeds :: proc(s: string, white_space: node.White_Space) -> string {
+    if white_space != .Normal && white_space != .No_Wrap && white_space != .Inherit {
+        return s
+    }
+    if strings.index_byte(s, '\n') < 0 {
+        return s
+    }
+    out := transmute([]u8)strings.clone(s, context.temp_allocator)
+    for &b in out {
+        if b == '\n' {
+            b = ' '
+        }
+    }
+    return string(out)
 }
 
 @(private = "file")
@@ -308,6 +352,7 @@ _space_letters :: proc(shaped: ^text.Shaped_Text, spacing: f32) {
     for &word in shaped.words {
         for &glyph in word.glyphs do glyph.advance += spacing
         word.width += spacing * f32(len(word.glyphs))
+        word.space_width += spacing * f32(word.space_count)
     }
     shaped.space_advance += spacing
 }
@@ -315,7 +360,7 @@ _space_letters :: proc(shaped: ^text.Shaped_Text, spacing: f32) {
 @(private = "file")
 _shaped_width :: proc(shaped: ^text.Shaped_Text) -> (width: f32) {
     for word, i in shaped.words {
-        if i > 0 && word.space_before do width += shaped.space_advance
+        width += text.word_space(word, i == 0)
         width += word.width
     }
     return
@@ -325,7 +370,7 @@ _shaped_width :: proc(shaped: ^text.Shaped_Text) -> (width: f32) {
 _fit_prefix :: proc(shaped: ^text.Shaped_Text, limit: f32) -> (cut: int) {
     width: f32
     for word, i in shaped.words {
-        if i > 0 && word.space_before do width += shaped.space_advance
+        width += text.word_space(word, i == 0)
         for glyph in word.glyphs {
             if width + glyph.advance > limit do return
             width += glyph.advance
@@ -587,7 +632,7 @@ _draw :: proc(self: ^Text_Node) {
         pen := r.x + text.line_offset(l, _metrics(st, r)) * size
         for wi in order {
             word := d.shaped.words[wi]
-            if wi != l.start && word.space_before do pen += d.shaped.space_advance * size
+            pen += text.word_space(word, wi == l.start) * size
             for g in word.glyphs {
                 gx := pen + g.offset.x * size
                 gy := baseline - g.offset.y * size

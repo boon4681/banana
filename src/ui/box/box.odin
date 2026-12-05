@@ -68,7 +68,7 @@ _box_draw :: proc(self: ^Box) {
     p := painter.get()
     painter.decoration_under(p, self.rect, radius, style.decoration)
     painter.rect(p, self.rect, style.background, radius)
-    painter.decoration_fill(p, self.rect, radius, style.decoration)
+    painter.decoration_fill(p, self.rect, node.padding_box(self), radius, style.decoration)
     painter.border_sides(p, self.rect, style.border_color, style.border_width, radius)
     painter.decoration_over(p, self.rect, radius, style.decoration)
 }

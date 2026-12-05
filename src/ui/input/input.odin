@@ -435,7 +435,7 @@ _draw_input :: proc(n: ^Input) {
     radius := node.Resolve_Corner_Radius(n)
     painter.decoration_under(p, n.rect, radius, st.decoration)
     painter.rect(p, n.rect, st.background, radius)
-    painter.decoration_fill(p, n.rect, radius, st.decoration)
+    painter.decoration_fill(p, n.rect, node.padding_box(n), radius, st.decoration)
     edge := st.border_color
     if d.focused && st.border_focus_color != {} do edge = st.border_focus_color
     painter.border_sides(p, n.rect, edge, st.border_width, radius)

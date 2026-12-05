@@ -158,7 +158,7 @@ ensure_shaped :: proc(e: ^Editor, font: ^text.Font_Set, weight: text.FontWeight)
     if font == nil do return
     if e.shaped_font == font && e.shaped_weight == weight do return
     text.shaped_destroy(&e.shaped)
-    e.shaped = text.shape(font, e.str, weight)
+    e.shaped = text.shape(font, e.str, weight, spaces = .Preserve_Hanging if e.multiline else .Preserve)
     e.shaped_font = font
     e.shaped_weight = weight
     delete(e.lines)
@@ -221,10 +221,12 @@ _offset_x_in_word :: proc(w: text.Word, offset: int) -> f32 {
 _offset_x_in_line :: proc(st: ^text.Shaped_Text, l: text.Line, offset: int) -> f32 {
     runs := text.line_runs(st, l)
     if len(runs) == 0 do return 0
-    first := st.words[runs[0].word]
-    if offset <= first.start do return runs[0].x0
     for r in runs {
         w := st.words[r.word]
+        if offset >= w.space_start && offset < w.start {
+            gap := text.word_space(w, r.word == l.start)
+            return r.x0 - gap + gap * f32(offset - w.space_start) / f32(w.start - w.space_start)
+        }
         if offset <= w.end do return r.x0 + _offset_x_in_word(w, offset)
     }
     last := runs[len(runs) - 1]
