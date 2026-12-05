@@ -287,12 +287,14 @@ _closest_selectable :: proc(root, hit: ^Node, x, y: f32, anchor: ^Node) -> ^Node
     if at == nil do at = root
     for at != nil && !node.is_selectable(at) {
         best: ^Node
-        best_distance := max(f32)
+        best_dx, best_dy := max(f32), max(f32)
         for child in at.children {
             if !_holds_selectable(child, x, y, anchor) do continue
-            if distance := _distance(child, x, y); distance < best_distance {
+            dx, dy := _distance(child, x, y)
+            // Resolve the row before choosing a fragment within it.
+            if dy < best_dy || (dy == best_dy && dx < best_dx) {
                 best = child
-                best_distance = distance
+                best_dx, best_dy = dx, dy
             }
         }
         at = best
@@ -313,11 +315,11 @@ _holds_selectable :: proc(n: ^Node, x, y: f32, anchor: ^Node) -> bool {
 }
 
 @(private = "file")
-_distance :: proc(n: ^Node, x, y: f32) -> f32 {
+_distance :: proc(n: ^Node, x, y: f32) -> (f32, f32) {
     lx, ly := hit_test.to_local(n, x, y)
     dx := max(n.rect.x - lx, lx - (n.rect.x + n.rect.w), 0)
     dy := max(n.rect.y - ly, ly - (n.rect.y + n.rect.h), 0)
-    return dx * dx + dy * dy
+    return dx, dy
 }
 
 @(private = "file")
