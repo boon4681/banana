@@ -5,6 +5,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:time"
+import "src:core/telemetry"
 
 // -define:BANANA_REDRAW_LOG=true prints ticks and painted frames once a second.
 LOG :: #config(BANANA_REDRAW_LOG, false)
@@ -81,6 +82,7 @@ mark :: proc(loc := #caller_location) {
     s.dirty = true
     s.full = true
     when LOG do s.log_marker = loc
+    telemetry.note_reason(loc)
 }
 
 // Something visible changed inside `box` only.
@@ -96,6 +98,7 @@ damage :: proc(box: Box, loc := #caller_location) {
         s.boxed = true
     }
     when LOG do s.log_marker = loc
+    telemetry.note_reason(loc)
 }
 
 painting :: proc() -> bool {

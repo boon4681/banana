@@ -17,8 +17,9 @@ _hash_shadow :: proc(s: common.EffectShadow) {
 @(private)
 _hash_gradient :: proc(g: common.Gradient) {
     when redraw.CHECK {
-        redraw.hash(u8(g.kind))
+        redraw.hash([4]u8{u8(g.kind), u8(g.shape), u8(g.extent), u8(g.corner)})
         redraw.hash(g.angle)
+        redraw.hash([4][2]f32{g.size_px, g.size_percent, g.center_px, g.center_percent})
         redraw.hash_slice(g.stops)
     }
 }

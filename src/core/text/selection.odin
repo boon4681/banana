@@ -1,5 +1,6 @@
 package text
 
+import "core:math"
 import "core:slice"
 import SB "src:sheenbidi"
 
@@ -77,7 +78,7 @@ line_runs :: proc(st: ^Shaped_Text, l: Line, allocator := context.temp_allocator
     pen: f32 = 0
     for wi in order {
         word := st.words[wi]
-        if wi != l.start && word.space_before do pen += st.space_advance
+        pen += word_space(word, wi == l.start)
         append(&runs, Visual_Run{word = wi, x0 = pen, x1 = pen + word.width})
         pen += word.width
     }
@@ -101,7 +102,14 @@ position_in_line :: proc(st: ^Shaped_Text, l: Line, x: f32) -> Position {
 
     for r in runs {
         if x < r.x0 {
-            return _edge_position(st, st.words[r.word], leading = true)
+            w := st.words[r.word]
+            gap := word_space(w, r.word == l.start)
+            span := w.start - w.space_start
+            if gap > 0 && span > 0 && x >= r.x0 - gap {
+                k := int(math.round((x - (r.x0 - gap)) / gap * f32(span)))
+                return {w.space_start + k, false}
+            }
+            return _edge_position(st, w, leading = true)
         }
         if x <= r.x1 do return _position_in_word(st.words[r.word], x - r.x0)
     }
@@ -182,12 +190,12 @@ selection_rects :: proc(
             w := st.words[r.word]
             if w.end <= lo || w.start >= hi {
                 if w.space_before && w.space_start >= lo && w.start <= hi && w.space_start < hi {
-                    append(&spans, [2]f32{r.x0 - st.space_advance, r.x0})
+                    append(&spans, [2]f32{r.x0 - word_space(w, r.word == l.start), r.x0})
                 }
                 continue
             }
             if w.space_before && w.space_start >= lo {
-                append(&spans, [2]f32{r.x0 - st.space_advance, r.x0})
+                append(&spans, [2]f32{r.x0 - word_space(w, r.word == l.start), r.x0})
             }
             a, b := _word_span(w, lo, hi)
             if b > a do append(&spans, [2]f32{r.x0 + a, r.x0 + b})

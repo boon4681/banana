@@ -127,7 +127,7 @@ _shadow :: proc(p: Painter, r: common.Rect, radius: common.Radii, s: common.Effe
 }
 
 @(private="file")
-_gradient :: proc(p: Painter, r: common.Rect, radius: common.Radii, g: common.Gradient, alpha: f32 = 1) {
+_gradient :: proc(p: Painter, r, origin: common.Rect, radius: common.Radii, g: common.Gradient, alpha: f32 = 1) {
     panic("nil painter")
 }
 

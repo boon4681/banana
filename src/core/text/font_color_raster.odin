@@ -49,30 +49,28 @@ _extend_t :: proc(t: f32, mode: Gradient_Extend) -> f32 {
     return clamp(t, 0, 1)
 }
 
-@(private = "file")
+@(private)
 _sample_stops :: proc(stops: []Color_Stop, t_in: f32, mode: Gradient_Extend) -> [4]f32 {
     if len(stops) == 0 do return {}
     t := _extend_t(t_in, mode)
-    if t <= stops[0].offset {
-        c := stops[0].color
-        return {f32(c[0]), f32(c[1]), f32(c[2]), f32(c[3])}
-    }
+    if t <= stops[0].offset do return _premultiplied(stops[0].color)
     last := stops[len(stops) - 1]
-    if t >= last.offset {
-        return {f32(last.color[0]), f32(last.color[1]), f32(last.color[2]), f32(last.color[3])}
-    }
+    if t >= last.offset do return _premultiplied(last.color)
     for i in 1 ..< len(stops) {
         a, b := stops[i - 1], stops[i]
         if t > b.offset do continue
         span := b.offset - a.offset
         k := f32(0) if span <= 0 else (t - a.offset) / span
-        out: [4]f32
-        for ch in 0 ..< 4 {
-            out[ch] = f32(a.color[ch]) + (f32(b.color[ch]) - f32(a.color[ch])) * k
-        }
-        return out
+        from, to := _premultiplied(a.color), _premultiplied(b.color)
+        return from + (to - from) * k
     }
     return {}
+}
+
+@(private = "file")
+_premultiplied :: proc(c: [4]u8) -> [4]f32 {
+    a := f32(c[3]) / 255
+    return {f32(c[0]) * a, f32(c[1]) * a, f32(c[2]) * a, f32(c[3])}
 }
 
 // Gradient parameter at `p`, in the gradient's own (pre-transform) space.
@@ -352,8 +350,7 @@ color_bitmap :: proc(
                         if cov.winding[row + sx] == 0 do continue
                         hits += 1
                         if l.kind == .Solid {
-                            c := l.color
-                            sum += {f32(c[0]), f32(c[1]), f32(c[2]), f32(c[3])}
+                            sum += _premultiplied(l.color)
                             continue
                         }
                         // Back to gradient space to evaluate the ramp.
@@ -364,14 +361,14 @@ color_bitmap :: proc(
                     }
                 }
                 if hits == 0 do continue
-                total := f32(ss * ss)
+                coverage := f32(hits) / f32(ss * ss)
                 src := sum / f32(hits)
-                a := src[3] / 255 * (f32(hits) / total)
+                a := src[3] / 255 * coverage
                 if a <= 0 do continue
                 dst := &accum[y * w + x]
                 // Premultiplied source-over.
                 for ch2 in 0 ..< 3 {
-                    dst[ch2] = src[ch2] * a + dst[ch2] * (1 - a)
+                    dst[ch2] = src[ch2] * coverage + dst[ch2] * (1 - a)
                 }
                 dst[3] = a * 255 + dst[3] * (1 - a)
             }

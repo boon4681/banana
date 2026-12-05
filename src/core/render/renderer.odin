@@ -18,6 +18,7 @@ Vertex_Mode :: enum u32 {
     Edge,
     Edge_Texture,
     Shadow,
+    Premultiplied,
 }
 
 Clip_Edge :: struct {

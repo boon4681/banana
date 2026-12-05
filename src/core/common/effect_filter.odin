@@ -4,7 +4,36 @@ EffectShadow  :: struct { x, y, blur, spread: f32, color: [4]f32, inset: bool }
 
 Gradient_Stop :: struct { color: [4]f32, position: f32 }
 Gradient_Kind :: enum u8 { Linear, Radial }
-Gradient      :: struct { kind: Gradient_Kind, angle: f32, stops: []Gradient_Stop }
+Gradient_Shape :: enum u8 {
+    Ellipse,
+    Circle,
+}
+Gradient_Extent :: enum u8 {
+    Farthest_Corner,
+    Closest_Side,
+    Closest_Corner,
+    Farthest_Side,
+    Explicit,
+}
+Gradient_Corner :: enum u8 {
+    None,
+    Top_Right,
+    Bottom_Right,
+    Bottom_Left,
+    Top_Left,
+}
+Gradient :: struct {
+    kind:           Gradient_Kind,
+    shape:          Gradient_Shape,
+    extent:         Gradient_Extent,
+    corner:         Gradient_Corner,
+    angle:          f32,
+    size_px:        [2]f32,
+    size_percent:   [2]f32,
+    center_px:      [2]f32,
+    center_percent: [2]f32,
+    stops:          []Gradient_Stop,
+}
 
 EffectFilterDecoration :: struct {
     shadows:        []EffectShadow,

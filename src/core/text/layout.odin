@@ -17,7 +17,7 @@ break_lines :: proc(st: ^Shaped_Text, max_w: f32, allocator := context.temp_allo
     // Width of words [from, to), with the leading word's space hanging.
     measure :: proc(st: ^Shaped_Text, from, to: int) -> (w: f32) {
         for k in from ..< to {
-            if k > from && st.words[k].space_before do w += st.space_advance
+            if !st.words[k].space_hangs do w += word_space(st.words[k], k == from)
             w += st.words[k].width
         }
         return

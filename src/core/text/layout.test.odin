@@ -18,6 +18,8 @@ _mk :: proc(specs: []_Spec) -> Shaped_Text {
         words[i] = Word {
             width                  = s.w,
             space_before           = s.space_before,
+            space_width            = 1 if s.space_before else 0,
+            space_count            = 1 if s.space_before else 0,
             break_before           = s.break_before,
             preferred_break_before = s.break_before,
         }
@@ -126,7 +128,7 @@ test_no_line_exceeds_max_width :: proc(t: ^testing.T) {
 
             actual: f32 = 0
             for k in l.start ..< l.end {
-                if k > l.start && st.words[k].space_before do actual += st.space_advance
+                actual += word_space(st.words[k], k == l.start)
                 actual += st.words[k].width
             }
             testing.expectf(t, abs(actual - l.width) < 0.001,

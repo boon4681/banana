@@ -474,42 +474,121 @@ _shadow :: proc(p: Painter, r: common.Rect, radius: common.Radii, s: common.Effe
 }
 
 @(private="file")
-_gradient :: proc(p: Painter, r: common.Rect, radius: common.Radii, g: common.Gradient, alpha: f32 = 1) {
-    if len(g.stops) == 0 || r.w <= 0 || r.h <= 0 do return
+_gradient :: proc(p: Painter, r, origin: common.Rect, radius: common.Radii, g: common.Gradient, alpha: f32 = 1) {
+    if len(g.stops) == 0 || r.w <= 0 || r.h <= 0 || origin.w <= 0 || origin.h <= 0 do return
     _push_clip(p, r, .Scissor, radius)
     defer _pop_clip(p)
     v := _vs(p)
     when ODIN_OS == .JS do _set_texture(v, render.INVALID_TEXTURE)
 
-    angle := g.angle * math.PI / 180
-    along := [2]f32{math.sin(angle), -math.cos(angle)}
+    first, count := common.gradient_tiles(r, origin)
+    tiled := count != {1, 1}
+    for row in 0 ..< count.y {
+        for column in 0 ..< count.x {
+            tile := origin
+            tile.x += f32(first.x + column) * origin.w
+            tile.y += f32(first.y + row) * origin.h
+            if tiled do _push_clip(p, tile, .Scissor)
+            if g.kind == .Radial {
+                _radial_gradient(p, v, tile, g, alpha)
+            } else {
+                _linear_gradient(v, tile, g, alpha)
+            }
+            _flush(v)
+            if tiled do _pop_clip(p)
+        }
+    }
+}
+
+@(private="file")
+_linear_gradient :: proc(v: ^Vector_State, r: common.Rect, g: common.Gradient, alpha: f32) {
+    along := common.gradient_direction(r, g)
     across := [2]f32{-along.y, along.x} * (r.w + r.h)
     center := [2]f32{r.x + r.w * 0.5, r.y + r.h * 0.5}
     reach := (abs(r.w * along.x) + abs(r.h * along.y)) * 0.5
 
     strip :: proc(v: ^Vector_State, from, to, across: [2]f32, a, b: common.Color) {
         base := u32(len(v.verts))
-        _vert(v, from - across, {0, 0}, a)
-        _vert(v, from + across, {0, 0}, a)
-        _vert(v, to + across, {0, 0}, b)
-        _vert(v, to - across, {0, 0}, b)
+        _vert(v, from - across, {0, 0}, a, .Premultiplied)
+        _vert(v, from + across, {0, 0}, a, .Premultiplied)
+        _vert(v, to + across, {0, 0}, b, .Premultiplied)
+        _vert(v, to - across, {0, 0}, b, .Premultiplied)
         append(&v.indices, base, base + 1, base + 2, base, base + 2, base + 3)
     }
     at :: proc(center, along: [2]f32, reach, position: f32) -> [2]f32 {
         return center + along * ((position * 2 - 1) * reach)
     }
+    premultiplied :: proc(c: [4]f32, alpha: f32) -> common.Color {
+        return common.color_from_floats(common.gradient_premultiply(c, alpha))
+    }
 
     first, last := g.stops[0], g.stops[len(g.stops) - 1]
-    strip(v, at(center, along, reach, -1), at(center, along, reach, first.position), across,
-        common.color_from_floats(first.color, alpha), common.color_from_floats(first.color, alpha))
+    start, end := common.gradient_line_ends(g.stops)
+    strip(v, at(center, along, reach, start), at(center, along, reach, first.position), across,
+        premultiplied(first.color, alpha), premultiplied(first.color, alpha))
     for i in 1 ..< len(g.stops) {
         a, b := g.stops[i - 1], g.stops[i]
         strip(v, at(center, along, reach, a.position), at(center, along, reach, b.position), across,
-            common.color_from_floats(a.color, alpha), common.color_from_floats(b.color, alpha))
+            premultiplied(a.color, alpha), premultiplied(b.color, alpha))
     }
-    strip(v, at(center, along, reach, last.position), at(center, along, reach, 2), across,
-        common.color_from_floats(last.color, alpha), common.color_from_floats(last.color, alpha))
-    _flush(v)
+    strip(v, at(center, along, reach, last.position), at(center, along, reach, end), across,
+        premultiplied(last.color, alpha), premultiplied(last.color, alpha))
+}
+
+@(private="file")
+_radial_gradient :: proc(p: Painter, v: ^Vector_State, r: common.Rect, g: common.Gradient, alpha: f32) {
+    center, radii := common.gradient_ellipse(r, g)
+    last := g.stops[len(g.stops) - 1]
+    if radii.x <= 0 || radii.y <= 0 {
+        color := common.color_from_floats(common.gradient_premultiply(last.color, alpha))
+        base := u32(len(v.verts))
+        _vert(v, {r.x, r.y}, {0, 0}, color, .Premultiplied)
+        _vert(v, {r.x + r.w, r.y}, {0, 0}, color, .Premultiplied)
+        _vert(v, {r.x + r.w, r.y + r.h}, {0, 0}, color, .Premultiplied)
+        _vert(v, {r.x, r.y + r.h}, {0, 0}, color, .Premultiplied)
+        append(&v.indices, base, base + 1, base + 2, base, base + 2, base + 3)
+        return
+    }
+
+    reach: f32
+    for corner in ([4][2]f32{{r.x, r.y}, {r.x + r.w, r.y}, {r.x, r.y + r.h}, {r.x + r.w, r.y + r.h}}) {
+        d := (corner - center) / radii
+        reach = max(reach, math.sqrt(d.x * d.x + d.y * d.y))
+    }
+    changing := clamp(last.position, 1e-3, reach)
+    segs := 4 * _segs(p, max(radii.x, radii.y) * changing)
+    outer := reach / math.cos(math.PI / f32(segs)) + 1e-3
+
+    Ring :: struct {
+        t:     f32,
+        color: [4]f32,
+    }
+    rings := make([dynamic]Ring, 0, len(g.stops) + 2, context.temp_allocator)
+    append(&rings, Ring{0, common.gradient_sample(g.stops, 0, alpha)})
+    for stop in g.stops {
+        if stop.position <= 0 || stop.position >= outer do continue
+        append(&rings, Ring{stop.position, common.gradient_premultiply(stop.color, alpha)})
+    }
+    append(&rings, Ring{outer, common.gradient_sample(g.stops, outer, alpha)})
+
+    first := u32(len(v.verts))
+    for ring in rings {
+        color := common.color_from_floats(ring.color)
+        for i in 0 ..< segs {
+            angle := f32(i) * math.TAU / f32(segs)
+            at := center + radii * ring.t * [2]f32{math.cos(angle), math.sin(angle)}
+            _vert(v, at, {0, 0}, color, .Premultiplied)
+        }
+    }
+    n := u32(segs)
+    for ring in 1 ..< u32(len(rings)) {
+        inner := first + (ring - 1) * n
+        outer_base := first + ring * n
+        for i in 0 ..< n {
+            j := (i + 1) % n
+            append(&v.indices, inner + i, outer_base + i, outer_base + j, inner + i, outer_base + j, inner + j)
+        }
+    }
 }
 
 @(private="file")

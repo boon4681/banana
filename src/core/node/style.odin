@@ -31,6 +31,10 @@ User_Select :: enum {
 // affecting its children, which is what lets a full-screen overlay root pass
 // clicks through everywhere except over its painted content. `Inherit` takes
 // the parent's resolved mode, so a subtree can opt back into it explicitly.
+Scroll_Behavior :: enum {
+    Auto,
+    Smooth,
+}
 Pointer_Events :: enum {
     Auto,
     None,
@@ -66,7 +70,7 @@ Text_Align :: enum {
 }
 
 Text_Transform  :: enum u8 { Inherit, None, Uppercase, Lowercase, Capitalize }
-White_Space     :: enum u8 { Inherit, Normal, No_Wrap, Pre }
+White_Space     :: enum u8 { Inherit, Normal, No_Wrap, Pre, Pre_Wrap, Pre_Line, Break_Spaces }
 Text_Decoration :: enum u8 { Inherit, None, Underline, Line_Through }
 Text_Overflow   :: enum u8 { Inherit, Clip, Ellipsis }
 
@@ -95,6 +99,7 @@ Style :: struct {
     computed_text:  bool, // CSS computed values may legitimately be zero/transparent.
     select_mode:    User_Select,
     pointer_events: Pointer_Events,
+    scroll_behavior: Scroll_Behavior,
     // Not Yoga-backed: Yoga stores one node-wide overflow, CSS one per axis.
     overflow_x:     Overflow,
     overflow_y:     Overflow,
@@ -188,7 +193,7 @@ _set_overflow :: proc(n: ^Node, x, y: Overflow) {
     n.clip_y = oy != .Visible
     n.clip_mode = .None if !n.clip_x && !n.clip_y else .Scissor
     if scrollable_changed != nil {
-        scrollable_changed(n, ox == .Scroll || ox == .Auto, oy == .Scroll || oy == .Auto)
+        scrollable_changed(n, ox, oy)
     }
 
     stronger := ox if oy == .Visible else oy
@@ -451,9 +456,12 @@ _text_transform :: proc(k: Keyword) -> Text_Transform {
 @(private="file")
 _white_space :: proc(k: Keyword) -> White_Space {
     #partial switch k {
-    case .Normal:  return .Normal
-    case .No_Wrap: return .No_Wrap
-    case .Pre:     return .Pre
+    case .Normal:       return .Normal
+    case .No_Wrap:      return .No_Wrap
+    case .Pre:          return .Pre
+    case .Pre_Wrap:     return .Pre_Wrap
+    case .Pre_Line:     return .Pre_Line
+    case .Break_Spaces: return .Break_Spaces
     }
     return .Inherit
 }
@@ -497,6 +505,7 @@ style_vtable := Style_VTable{
     get_display        = proc(self: ^Style) -> Display { return YG.NodeStyleGetDisplay(self.owner.raw) },
     get_user_select    = proc(self: ^Style) -> User_Select { return Resolve_User_Select(self.owner) },
     get_pointer_events = proc(self: ^Style) -> Pointer_Events { return Resolve_Pointer_Events(self.owner) },
+    get_scroll_behavior = proc(self: ^Style) -> Scroll_Behavior { return Resolve_Scroll_Behavior(self.owner) },
     get_visibility     = proc(self: ^Style) -> Keyword { return .Visible },
     // `overflow` reads back the x axis, mirroring how CSS shorthands resolve.
     get_overflow     = proc(self: ^Style) -> Overflow { return _stored(self).overflow_x },
@@ -604,8 +613,11 @@ style_vtable := Style_VTable{
     },
     get_white_space = proc(self: ^Style) -> Keyword {
         #partial switch Resolve_Text_Style(self.owner).white_space {
-        case .No_Wrap: return .No_Wrap
-        case .Pre:     return .Pre
+        case .No_Wrap:      return .No_Wrap
+        case .Pre:          return .Pre
+        case .Pre_Wrap:     return .Pre_Wrap
+        case .Pre_Line:     return .Pre_Line
+        case .Break_Spaces: return .Break_Spaces
         }
         return .Normal
     },
@@ -691,6 +703,11 @@ style_vtable := Style_VTable{
     set_pointer_events = proc(self: ^Style, v: Pointer_Events) -> ^Style {
         ks := [Pointer_Events]css.Keyword{.Auto = .Auto, .None = .None, .Inherit = .Inherit}
         if !_author(self, .Pointer_Events, css.keyword(ks[v])) do _stored(self).pointer_events = v
+        return self
+    },
+    set_scroll_behavior = proc(self: ^Style, v: Scroll_Behavior) -> ^Style {
+        ks := [Scroll_Behavior]css.Keyword{.Auto = .Auto, .Smooth = .Smooth}
+        if !_author(self, .Scroll_Behavior, css.keyword(ks[v])) do _stored(self).scroll_behavior = v
         return self
     },
     set_visibility = proc(self: ^Style, v: Keyword) -> ^Style { _author(self, .Visibility, css.keyword(v)); return self },
@@ -875,7 +892,7 @@ Init_Style :: proc(n: ^Node) {
 @(private)
 _style_release :: proc(s: ^Style) {
     delete(s.inline)
-    if filter, on := s.filter.?; on do delete(filter.shadows, runtime.heap_allocator())
+    if filter, on := s.filter.?; on do delete(filter.shadows, runtime.default_allocator())
 }
 
 Set_Style :: proc(n: ^Node, style: ^$T) where intrinsics.type_is_subtype_of(T, Style)
@@ -938,6 +955,11 @@ Resolve_User_Select :: proc(n: ^BaseNode) -> User_Select {
     return .Text
 }
 
+Resolve_Scroll_Behavior :: proc(n: ^BaseNode) -> Scroll_Behavior {
+    if n == nil || n._internal_style == nil do return .Auto
+    return (cast(^Style)n._internal_style).scroll_behavior
+}
+
 // Unlike user-select, a `None` here does not force descendants: children stay
 // hittable on `Auto`, matching CSS. `Inherit` is the opt-in that walks up.
 Resolve_Pointer_Events :: proc(n: ^BaseNode) -> Pointer_Events {
@@ -959,7 +981,7 @@ _set_sticky :: proc(s: ^Style, sticky: Maybe(Sticky)) {
 
 @(private="file")
 _set_filter :: proc(s: ^Style, filter: Maybe(Filter)) {
-    heap := runtime.heap_allocator()
+    heap := runtime.default_allocator()
     value, on := filter.?
     old, had := s.filter.?
     if !on && !had do return

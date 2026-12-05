@@ -8,6 +8,7 @@ import "src:core/common"
 import "src:core/painter"
 import "src:core/events"
 import "src:core/redraw"
+import "src:core/telemetry"
 import YG "src:yoga"
 
 MeasureMode     :: YG.MeasureMode
@@ -56,6 +57,8 @@ Scroll_Port :: struct {
     range:    [2]f32,
     move:     proc(self: ^BaseNode, x, y: f32),
     inner:    ^BaseNode,
+    // An `overflow: hidden` axis: code and focus move it, the wheel, keys and bars do not.
+    hidden:   [2]bool,
 }
 
 Flex_Pin :: struct {
@@ -66,13 +69,14 @@ Flex_Pin :: struct {
 }
 
 // scroll hook live in this file cuz core/scroll import node
-scrollable_changed: proc(n: ^BaseNode, x, y: bool)
+scrollable_changed: proc(n: ^BaseNode, x, y: Overflow)
 
 // Input keeps raw node pointers and imports node, so it learns of a free through this.
 freed_hook: proc(n: ^BaseNode)
 
 BaseNode :: struct {
     raw:                YG.NodeRef,
+    telemetry_id:       u32,
     window:             rawptr,
     type_id:            typeid,
     key:                string,
@@ -232,6 +236,9 @@ Init :: proc(n: ^$T, key: Maybe(string) = nil) {
     n.result = n
     n.result_type = T
     if key, ok := key.?; ok do n.key = key
+    when telemetry.ENABLED {
+        n.telemetry_id = telemetry.owner_born(n, _type_name(T), n.key)
+    }
 
     n.draw = _node_draw
 
@@ -293,6 +300,13 @@ _capture_measure_context :: proc() {
 }
 
 @(private="file")
+_type_name :: proc($T: typeid) -> string {
+    if named, ok := type_info_of(T).variant.(runtime.Type_Info_Named); ok {
+        return named.name
+    }
+    return "Node"
+}
+
 _measure_trampoline :: proc "c" (
 	node:        YG.NodeRef,
 	width:       f32,
@@ -303,7 +317,9 @@ _measure_trampoline :: proc "c" (
     context = _measure_ctx if _measure_ctx_set else runtime.default_context()
     n := cast(^Node)YG.NodeGetContext(node)
     if n == nil || n.measure == nil do return YG.Size{0, 0}
+    previous := telemetry.owner_enter(n.telemetry_id)
     w, h := n.measure(n, width, width_mode, height, height_mode)
+    telemetry.owner_leave(previous)
     return YG.Size{w, h}
 }
 
@@ -317,7 +333,7 @@ _node_add :: proc (self: ^BaseNode, kids: ..^BaseNode) -> ^BaseNode {
 
 @(private="file")
 _node_free_flex_pin :: proc(self: ^BaseNode) {
-    if self.flex_pin != nil do free(self.flex_pin, runtime.heap_allocator())
+    if self.flex_pin != nil do free(self.flex_pin, runtime.default_allocator())
     self.flex_pin = nil
 }
 
@@ -364,6 +380,7 @@ _real_index :: proc(parent, kid: ^BaseNode) -> int {
 
 @(private="file")
 _place :: proc(parent, k, before: ^BaseNode) {
+    telemetry.owner_parent(k.telemetry_id, parent.telemetry_id)
     real := len(parent._internal_children)
     if before != nil {
         if found := _real_index(parent, before); found >= 0 do real = found
@@ -651,6 +668,11 @@ _node_get_rect :: proc(self: ^BaseNode, which: RectType = .Border) -> common.Rec
     return common.Rect{x = left, y = top, w = width, h = height}
 }
 
+padding_box :: proc(n: ^BaseNode) -> common.Rect {
+    border, padding := n->get_rect(.Border), n->get_rect(.Padding)
+    return {n.rect.x + padding.x - border.x, n.rect.y + padding.y - border.y, padding.w, padding.h}
+}
+
 @(private="file")
 _queue_free :: proc(self: ^BaseNode) -> Node_Error {
     return Node_Error.NODE_PANIC_NOT_AWAKE
@@ -693,6 +715,7 @@ _node_free :: proc(self: ^BaseNode) {
     if self.parent == nil {
         YG.NodeFreeRecursive(self.raw)
     }
+    telemetry.owner_freed(self.telemetry_id)
     free(self)
 }
 

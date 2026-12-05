@@ -21,6 +21,7 @@ on_key_down :: proc(im: ^Input_State, code: events.Key, key: rune, mods: events.
     _active_input_state = im
     im.mods = mods
     if code == .Escape && cancel_drag(im) do return
+    if code == .Escape && autoscroll_stop(im) do return
 
     ev := events.Key_Data{code = code, key = key, mods = mods, repeat = repeat}
     s := dispatch(im.focused, events.KEY_DOWN_EVENT, &ev)

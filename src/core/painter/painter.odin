@@ -5,6 +5,8 @@ import "base:runtime"
 import "core:math"
 import "src:core/common"
 import "src:core/redraw"
+import "src:core/telemetry"
+import "core:time"
 
 CONFIG_PAINTER_NAME :: #config(banana_PAINTER, "")
 
@@ -29,6 +31,9 @@ when PAINTER_NAME == "vector" {
 @(private="file", thread_local)
 _active: Painter
 
+@(private = "file", thread_local)
+_paint_start: time.Tick
+
 init :: proc(p: Painter, allocator: runtime.Allocator) {
     PAINTER.init(p, allocator)
 }
@@ -46,6 +51,7 @@ shutdown :: proc(p: Painter) {
 }
 
 begin_frame :: proc(p: Painter, color: common.Color) {
+    _paint_start = common.profile_begin(.Paint)
     redraw.begin_paint()
     redraw.hash(color)
     PAINTER.begin_frame(p, color)
@@ -54,6 +60,8 @@ begin_frame :: proc(p: Painter, color: common.Color) {
 end_frame :: proc(p: Painter) {
     PAINTER.end_frame(p)
     redraw.end_paint()
+    common.profile_end(.Paint, _paint_start)
+    telemetry.frame_painted()
 }
 
 rect :: proc(p: Painter, r: common.Rect, color: common.Color, radius: common.Radii = 0) {
@@ -168,8 +176,8 @@ decoration_under :: proc(p: Painter, r: common.Rect, radius: common.Radii, d: co
     #reverse for s in d.shadows do shadow(p, r, radius, s, d.alpha)
 }
 
-decoration_fill :: proc(p: Painter, r: common.Rect, radius: common.Radii, d: common.EffectFilterDecoration) {
-    if len(d.gradient.stops) > 0 do gradient(p, r, radius, d.gradient, d.alpha)
+decoration_fill :: proc(p: Painter, r, origin: common.Rect, radius: common.Radii, d: common.EffectFilterDecoration) {
+    if len(d.gradient.stops) > 0 do gradient(p, r, origin, radius, d.gradient, d.alpha)
 }
 
 decoration_over :: proc(p: Painter, r: common.Rect, radius: common.Radii, d: common.EffectFilterDecoration) {
@@ -185,9 +193,9 @@ shadow :: proc(p: Painter, r: common.Rect, radius: common.Radii, s: common.Effec
     PAINTER.shadow(p, r, radius, s, alpha)
 }
 
-gradient :: proc(p: Painter, r: common.Rect, radius: common.Radii, g: common.Gradient, alpha: f32 = 1) {
-    redraw.hash(r); redraw.hash(radius); _hash_gradient(g); redraw.hash(alpha)
-    PAINTER.gradient(p, r, radius, g, alpha)
+gradient :: proc(p: Painter, r, origin: common.Rect, radius: common.Radii, g: common.Gradient, alpha: f32 = 1) {
+    redraw.hash(r); redraw.hash(origin); redraw.hash(radius); _hash_gradient(g); redraw.hash(alpha)
+    PAINTER.gradient(p, r, origin, radius, g, alpha)
 }
 
 push_layer :: proc(p: Painter, bounds: common.Rect, f: common.EffectFilter) {

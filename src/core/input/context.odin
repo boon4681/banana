@@ -22,6 +22,7 @@ Input_State :: struct {
     window_target: rawptr,    // rawptr cuz importing the window type here would make an import cycle
 
     selection: Selection_State,
+    autoscroll: Autoscroll_State,
 }
 
 init :: proc(im: ^Input_State, root: ^Node, window_bus: ^events.Bus = nil, window_target: rawptr = nil) {
@@ -39,6 +40,7 @@ forget :: proc(im: ^Input_State, n: ^Node) {
     if im.captured == n do im.captured = nil
     if im.dragged_over == n do im.dragged_over = nil
     forget_element_drag(im, n)
+    if im.autoscroll.holder == n do autoscroll_stop(im)
 
     s := &im.selection
     g := &s.gesture

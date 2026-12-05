@@ -2,58 +2,23 @@ package common
 
 import "core:fmt"
 import "core:time"
+import "src:core/telemetry"
 
 // -define:BANANA_FRAME_PROFILE=true to report where frame time goes.
 FRAME_PROFILE :: #config(BANANA_FRAME_PROFILE, false)
 
-Profile_Zone :: enum {
-	Poll,
-	Dispatch,
-	Hit_Test,
-	Layout,
-	Paint,
-	Build_Ctx,
-	Node_Draw,
-	Text_Draw,
-	Submit,
-	GPU_Wait,
-	Swap,
-	Color_Bitmap,
-	MSDF_Glyph,
-	MSDF_Generate,
-	Glyph_Outline,
-	Ensure_Shaped,
-	Ensure_Lines,
-	Auto_Min_Size,
-	Yoga_Calculate,
-	Cache_Rects,
-	Notify_Layout,
-	Node_Process,
-}
+Profile_Zone :: telemetry.Zone
 
 // Counters, not timings: profile_count bumps these and the report prints
 // hits/frame so a cache that silently misses every frame is visible.
-Profile_Counter :: enum {
-	Cache_Hit,
-	Miss_Valid,
-	Miss_Rect_W,
-	Miss_Rect_H,
-	Miss_Font,
-	Miss_Size,
-	Miss_Weight,
-	Miss_Line_H,
-	Miss_Scale,
-	Reline_Invalid,
-	Reline_Width,
-	Outline_Hit,
-	Outline_Miss,
-}
+Profile_Counter :: telemetry.Counter
 
 @(private = "file", thread_local)
 _counters: [Profile_Counter]int
 
 profile_count :: proc(c: Profile_Counter) {
 	when FRAME_PROFILE do _counters[c] += 1
+	telemetry.count(c)
 }
 
 // One-shot printf for narrowing down why a cache key keeps changing.
@@ -94,7 +59,8 @@ profile_begin :: proc(
 	zone: Profile_Zone = .Paint,
 	loc := #caller_location,
 ) -> (tick: time.Tick) {
-	when FRAME_PROFILE do tick = time.tick_now()
+	when FRAME_PROFILE || telemetry.ENABLED do tick = time.tick_now()
+	telemetry.zone_begin(zone, tick)
 	return
 }
 
@@ -122,9 +88,11 @@ _ZONE_NAMES := [Profile_Zone]string {
 	.Cache_Rects    = "Cache_Rects",
 	.Notify_Layout  = "Notify_Layout",
 	.Node_Process   = "Node_Process",
+	.Inspector      = "Inspector",
 }
 
 profile_end :: proc(zone: Profile_Zone, start: time.Tick) {
+	when telemetry.ENABLED do telemetry.zone_end(zone, start, time.tick_now())
 	when FRAME_PROFILE {
 		elapsed := time.tick_since(start)
 		z := &_zones[zone]

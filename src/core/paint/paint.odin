@@ -1,6 +1,7 @@
 package paint
 
 import "src:core/common"
+import "src:core/telemetry"
 import "src:core/node"
 import "src:core/painter"
 import "src:core/redraw"
@@ -89,7 +90,9 @@ draw_ctx :: proc(p: painter.Painter, ctx: ^Stacking_Context) {
     redraw.check_node(n)
     if n.draw != nil && _reaches(ctx.world, n->paint_box()) {
         draw_start := common.profile_begin(.Node_Draw)
+        previous := telemetry.owner_enter(n.telemetry_id)
         n->draw()
+        telemetry.owner_leave(previous)
         common.profile_end(.Node_Draw, draw_start)
     }
     clipped := n.clip_mode != .None

@@ -222,8 +222,7 @@ _set_window_user_ptr :: proc(state: rawptr, ptr: rawptr) {
     s.window = cast(^Window)(ptr)
     if s.window == nil do return
 
-    // Pointer events cover mouse, pen, and touch while retaining browser button
-    // numbering (left=0, middle=1, right=2), the same numbering GLFW uses.
+    // Pointer events cover mouse, pen, and touch.
     js.add_event_listener(s.canvas, .Pointer_Move, ptr, _pointer_callback)
     js.add_event_listener(s.canvas, .Pointer_Down, ptr, _pointer_callback)
     js.add_event_listener(s.canvas, .Pointer_Up, ptr, _pointer_callback)
@@ -279,7 +278,7 @@ _pointer_callback :: proc(e: js.Event) {
         _push_event(w, MOUSE_LEFT{})
     case .Pointer_Down:
         _push_event(w, MOUSE_BUTTON{
-            button = int(e.mouse.button),
+            button = _glfw_button(int(e.mouse.button)),
             action = WEB_PRESS,
             mods   = _web_mods(e),
             x      = x,
@@ -287,13 +286,24 @@ _pointer_callback :: proc(e: js.Event) {
         })
     case .Pointer_Up:
         _push_event(w, MOUSE_BUTTON{
-            button = int(e.mouse.button),
+            button = _glfw_button(int(e.mouse.button)),
             action = WEB_RELEASE,
             mods   = _web_mods(e),
             x      = x,
             y      = y,
         })
     }
+}
+
+@(private = "file")
+_glfw_button :: proc(button: int) -> int {
+    switch button {
+    case 1:
+        return 2
+    case 2:
+        return 1
+    }
+    return button
 }
 
 @(private = "file")

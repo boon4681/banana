@@ -25,11 +25,31 @@ Word :: struct {
     width:                  f32,
     level:                  SB.Level,
     space_before:           bool,
+    space_width:            f32,
+    space_count:            int,
+    space_kept:             bool,
+    space_hangs:            bool,
     break_before:           bool,
     preferred_break_before: bool,
     hard_break_before:      bool,
     start, end:             int,
     space_start:            int,
+}
+
+Spaces :: enum u8 {
+    Collapse,
+    Preserve,
+    Preserve_Hanging,
+    Break,
+}
+
+@(private = "file")
+_Run :: struct {
+    start, end: int,
+    level:      SB.Level,
+    script:     HB.Script,
+    face:       ^Face,
+    embold:     f32,
 }
 
 Shaped_Text :: struct {
@@ -38,6 +58,9 @@ Shaped_Text :: struct {
     text_len:      int,
     allocator:     runtime.Allocator,
 }
+
+TAB_SIZE :: 8
+
 
 @(private = "file", thread_local) _buf: HB.Buffer
 
@@ -50,7 +73,14 @@ SCRIPT_INHERITED :: HB.Script(0x5A696E68)
 @(private = "file")
 SCRIPT_UNKNOWN :: HB.Script(0x5A7A7A7A)
 
-shape :: proc(set: ^Font_Set, s: string, weight := WEIGHT_NORMAL, allocator := context.allocator, language := "") -> Shaped_Text {
+word_space :: proc(word: Word, first_on_line: bool) -> f32 {
+    if first_on_line && !word.space_kept {
+        return 0
+    }
+    return word.space_width
+}
+
+shape :: proc(set: ^Font_Set, s: string, weight := WEIGHT_NORMAL, allocator := context.allocator, language := "", spaces := Spaces.Collapse) -> Shaped_Text {
     st: Shaped_Text
     if set == nil do return st
     // Borrow the platform UI face when no primary font is loaded.
@@ -65,7 +95,7 @@ shape :: proc(set: ^Font_Set, s: string, weight := WEIGHT_NORMAL, allocator := c
     for {
         nl := strings.index_byte(rest, '\n')
         par := rest if nl < 0 else rest[:nl]
-        _shape_paragraph(set, par, &words, !first_par, weight, base, language, allocator)
+        _shape_paragraph(set, par, &words, !first_par, weight, base, language, spaces, st.space_advance, allocator)
         first_par = false
         if nl < 0 do break
         base += nl + 1
@@ -82,6 +112,12 @@ shaped_destroy :: proc(st: ^Shaped_Text) {
     for w in st.words do delete(w.glyphs, a)
     delete(st.words, a)
     st^ = {}
+}
+
+@(private = "file")
+_remainder :: proc(x, m: f32) -> f32 {
+    r := x - m * f32(int(x / m))
+    return r if r >= 0 else r + m
 }
 
 @(private = "file")
@@ -133,7 +169,18 @@ _script_for :: proc(r: rune) -> HB.Script {
 }
 
 @(private = "file")
-_shape_paragraph :: proc(set: ^Font_Set, par: string, words: ^[dynamic]Word, hard_break: bool, weight: FontWeight, base: int, language: string, allocator: runtime.Allocator) {
+_shape_paragraph :: proc(
+    set: ^Font_Set,
+    par: string,
+    words: ^[dynamic]Word,
+    hard_break: bool,
+    weight: FontWeight,
+    base: int,
+    language: string,
+    spaces: Spaces,
+    space_advance: f32,
+    allocator: runtime.Allocator,
+) {
     runes := make([dynamic]rune, context.temp_allocator)
     offs := make([dynamic]int, context.temp_allocator)
     for r, off in par {
@@ -160,26 +207,61 @@ _shape_paragraph :: proc(set: ^Font_Set, par: string, words: ^[dynamic]Word, har
         phrase_model, _ = TB.analyze(runes[:], lang, boundaries)
     }
 
+    collapse := spaces == .Collapse
     first_word := true
     pending_space := false
     space_start := 0
+    space_width: f32
+    space_count := 0
+    pen: f32
     i := 0
     for i < n {
         if _is_space(runes[i]) {
+            advance := space_advance
+            if runes[i] == '\t' && !collapse {
+                stop := space_advance * TAB_SIZE
+                advance = stop - _remainder(pen, stop) if stop > 0 else space_advance
+            }
+            pen += advance
+            if spaces == .Break {
+                after_space := i > 0 && _is_space(runes[i - 1])
+                append(words, Word{
+                    level                  = levels[i],
+                    space_before           = true,
+                    space_width            = advance,
+                    space_count            = 1,
+                    space_kept             = true,
+                    break_before           = after_space,
+                    preferred_break_before = after_space,
+                    hard_break_before      = first_word && hard_break,
+                    start                  = base + offs[i + 1],
+                    end                    = base + offs[i + 1],
+                    space_start            = base + offs[i],
+                })
+                first_word = false
+                i += 1
+                continue
+            }
             if !pending_space do space_start = offs[i]
             pending_space = true
+            space_width += advance
+            space_count += 1
             i += 1
             continue
         }
         start := i
         i += 1
         for i < n && !_is_space(runes[i]) && !boundaries[i].line do i += 1
-        brk := pending_space || boundaries[start].line
-        preferred := pending_space || (boundaries[start].phrase if phrase_model else boundaries[start].word)
+        after_space := pending_space || (spaces == .Break && start > 0 && _is_space(runes[start - 1]))
+        brk := after_space || boundaries[start].line
+        preferred := after_space || (boundaries[start].phrase if phrase_model else boundaries[start].word)
 
         word := Word {
             level                  = levels[start],
             space_before           = pending_space,
+            space_width            = (space_advance if pending_space else 0) if collapse else space_width,
+            space_count            = (1 if pending_space else 0) if collapse else space_count,
+            space_kept             = !collapse && first_word && pending_space,
             break_before           = brk,
             preferred_break_before = preferred,
             hard_break_before      = first_word && hard_break,
@@ -189,9 +271,27 @@ _shape_paragraph :: proc(set: ^Font_Set, par: string, words: ^[dynamic]Word, har
         }
         _shape_word(set, par, runes[:], offs[:], levels, start, i, &word, weight, base, allocator)
         append(words, word)
+        pen += word.width
 
         first_word = false
         pending_space = false
+        space_width = 0
+        space_count = 0
+    }
+    if (spaces == .Preserve || spaces == .Preserve_Hanging) && pending_space {
+        off := base + len(par)
+        append(words, Word{
+            space_before      = true,
+            space_width       = space_width,
+            space_count       = space_count,
+            space_kept        = first_word,
+            space_hangs       = spaces == .Preserve_Hanging,
+            hard_break_before = first_word && hard_break,
+            start             = off,
+            end               = off,
+            space_start       = base + space_start,
+        })
+        first_word = false
     }
     if first_word && hard_break {
         off := base + (space_start if pending_space else 0)
@@ -202,15 +302,6 @@ _shape_paragraph :: proc(set: ^Font_Set, par: string, words: ^[dynamic]Word, har
             space_start       = base if pending_space else off,
         })
     }
-}
-
-@(private = "file")
-_Run :: struct {
-    start, end: int,
-    level:      SB.Level,
-    script:     HB.Script,
-    face:       ^Face,
-    embold:     f32,
 }
 
 @(private = "file")

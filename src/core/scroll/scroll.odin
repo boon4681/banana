@@ -1,6 +1,7 @@
 package scroll
 
 import "base:runtime"
+import "core:time"
 import "src:core/common"
 import "src:core/events"
 import "src:core/input"
@@ -31,12 +32,25 @@ Scroller :: struct {
     hot:    int,
     drag:   int,
     grab:   f32,
+    paging:       int,
+    page_dir:     f32,
+    page_started: time.Tick,
+    page_last:    time.Tick,
+    pointer:      [2]f32,
 }
+
+PAGE_REPEAT_DELAY :: 0.25
+PAGES_PER_SECOND  :: f32(20)
+
+@(private, thread_local)
+_held: ^Node
 
 @(init, private)
 _register :: proc "contextless" () {
     node.scrollable_changed = _changed
     input.Selection_Autoscroll = _follow_drag
+    input.Autoscroll_Step = user_by
+    input.Scroll_Tick = _tick
 }
 
 // px per second, per px the pointer is past the edge
@@ -70,16 +84,17 @@ of :: proc(n: ^Node) -> ^Scroller {
 }
 
 @(private)
-_changed :: proc(n: ^Node, x, y: bool) {
+_changed :: proc(n: ^Node, ox, oy: node.Overflow) {
     s := of(n)
+    x, y := ox != .Visible, oy != .Visible
     if !x && !y {
         if s != nil do _detach(n, s)
         return
     }
     if s == nil {
         if n.scroll != nil do return
-        s = new(Scroller, runtime.heap_allocator())
-        s.hot, s.drag = -1, -1
+        s = new(Scroller, runtime.default_allocator())
+        s.hot, s.drag, s.paging = -1, -1, -1
         s.update, s.draw, s.move = _update, _draw, move_clamped
         n.scroll = &s.port
         n->on(events.MOUSE_WHEEL_EVENT, on_wheel)
@@ -93,6 +108,30 @@ _changed :: proc(n: ^Node, x, y: bool) {
         n->add_hook(.Before_Free, _freed)
     }
     s.axes = {x, y}
+    s.hidden = {ox == .Hidden, oy == .Hidden}
+}
+
+// What the user's own wheel, keys and drags may move, the rest masked to zero.
+user_delta :: proc(n: ^Node, d: [2]f32) -> [2]f32 {
+    holder := _holder(n)
+    if holder == nil do return {}
+    out := d
+    for axis in 0 ..< 2 {
+        if holder.scroll.hidden[axis] || n.scroll.hidden[axis] do out[axis] = 0
+    }
+    return out
+}
+
+user_by :: proc(n: ^Node, dx, dy: f32) -> (moved: bool) {
+    d := user_delta(n, {dx, dy})
+    if d == 0 do return false
+    return by(n, d.x, d.y)
+}
+
+user_scrollable :: proc(n: ^Node) -> bool {
+    if n == nil || n.scroll == nil do return false
+    port := n.scroll
+    return (port.range.x > 0 && !port.hidden[0]) || (port.range.y > 0 && !port.hidden[1])
 }
 
 @(private)
@@ -105,15 +144,18 @@ _detach :: proc(n: ^Node, s: ^Scroller) {
     n->off(events.KEY_DOWN_EVENT, on_key)
     n->off(events.FOCUS_EVENT, on_focus)
     n->remove_hook(.Before_Free, _freed)
+    if _held == n do _held = nil
+    _smooth_stop(n)
     n.scroll = nil
-    free(s, runtime.heap_allocator())
+    free(s, runtime.default_allocator())
 }
 
 @(private)
 _freed :: proc(n: ^Node, _: rawptr) {
+    if _held == n do _held = nil
     if s := of(n); s != nil {
         n.scroll = nil
-        free(s, runtime.heap_allocator())
+        free(s, runtime.default_allocator())
     }
 }
 
@@ -141,6 +183,7 @@ range :: proc(n: ^Node) -> [2]f32 {
 to :: proc(n: ^Node, x, y: f32) -> (moved: bool) {
     holder := _holder(n)
     if holder == nil || holder.scroll == nil || holder.scroll.move == nil do return false
+    _smooth_stop(holder)
     before := holder.scroll.offset
     holder.scroll.move(holder, x, y)
     moved = holder.scroll.offset != before
@@ -186,7 +229,19 @@ reveal :: proc(target, holder: ^Node) -> (moved: bool) {
         shift.y = rect.y + rect.h - (view.y + view.h)
     }
     if shift == 0 do return false
-    return to(holder, port.offset.x + shift.x, port.offset.y + shift.y)
+    wanted := port.offset + shift
+    if wants_smooth(holder) do return smooth_to(holder, wanted.x, wanted.y)
+    return to(holder, wanted.x, wanted.y)
+}
+
+wants_smooth :: proc(n: ^Node) -> bool {
+    if n == nil do return false
+    if node.Resolve_Scroll_Behavior(n) == .Smooth do return true
+    if n.scroll != nil && n.scroll.inner != nil && node.Resolve_Scroll_Behavior(n.scroll.inner) == .Smooth do return true
+    if outer := n.parent; outer != nil && outer.scroll != nil && outer.scroll.inner == n {
+        return node.Resolve_Scroll_Behavior(outer) == .Smooth
+    }
+    return false
 }
 
 into_view :: proc(target: ^Node) {
@@ -205,7 +260,7 @@ on_key :: proc(sig: ^events.Event_Signal) {
     typing := false
     if target := cast(^Node)sig.target; target != nil do typing = target.text_entry
     page := [2]f32{page_step(port.viewport.w), page_step(port.viewport.h)}
-    wanted := port.offset
+    wanted := target(n)
     #partial switch e.code {
     case .Page_Down: wanted.y += page.y
     case .Page_Up:   wanted.y -= page.y
@@ -218,7 +273,9 @@ on_key :: proc(sig: ^events.Event_Signal) {
     case .Space: if typing do return; wanted.y += -page.y if .Shift in e.mods else page.y
     case: return
     }
-    if to(n, wanted.x, wanted.y) {
+    at := target(n)
+    step := user_delta(n, wanted - at)
+    if smooth_to(n, at.x + step.x, at.y + step.y) {
         events.prevent_default(sig)
         events.stop_propagation(sig)
     }
@@ -236,8 +293,7 @@ page_step :: proc(length: f32) -> f32 {
 }
 
 padding_box :: proc(n: ^Node) -> common.Rect {
-    border, padding := n->get_rect(.Border), n->get_rect(.Padding)
-    return {n.rect.x + padding.x - border.x, n.rect.y + padding.y - border.y, padding.w, padding.h}
+    return node.padding_box(n)
 }
 
 @(private)
@@ -295,7 +351,7 @@ _update :: proc(n: ^Node, laid_out: bool) {
 
 @(private)
 _bar :: proc(s: ^Scroller, axis: int) -> (track, thumb: common.Rect, ok: bool) {
-    if s.range[axis] <= 0 || s.look.hidden do return
+    if s.range[axis] <= 0 || s.hidden[axis] || s.look.hidden do return
     size := s.look.size if s.look.size > 0 else DEFAULT_SIZE
     inset := min(size * 0.2, 2)
     view := s.viewport
@@ -343,9 +399,19 @@ on_wheel :: proc(sig: ^events.Event_Signal) {
     e := cast(^events.Wheel_Data)sig.data
     if n == nil || n.scroll == nil do return
     view := n.scroll.viewport
-    dx := clamp(-e.delta_x, -view.w, view.w)
-    dy := clamp(-e.delta_y, -view.h, view.h)
-    if by(n, dx, dy) {
+    raw := [2]f32{e.delta_x, e.delta_y}
+    if .Shift in e.mods && raw.x == 0 do raw = {raw.y, 0}
+    d := user_delta(n, {clamp(-raw.x, -view.w, view.w), clamp(-raw.y, -view.h, view.h)})
+    if d == 0 do return
+    dx, dy := d.x, d.y
+    notched := abs(raw.x) >= WHEEL_NOTCH || abs(raw.y) >= WHEEL_NOTCH
+    moved: bool
+    if notched {
+        moved = smooth_by(n, dx, dy)
+    } else {
+        moved = by(n, dx, dy)
+    }
+    if moved {
         events.prevent_default(sig)
         events.stop_propagation(sig)
     }
@@ -378,15 +444,28 @@ _on_down :: proc(sig: ^events.Event_Signal) {
         track, thumb, ok := _bar(s, axis)
         if !ok || !_inside(track, e.x, e.y) do continue
         pointer := e.x if axis == 0 else e.y
-        if _inside(thumb, e.x, e.y) {
-            s.grab = pointer - (thumb.x if axis == 0 else thumb.y)
-        } else {
-            s.grab = (thumb.w if axis == 0 else thumb.h) * 0.5
-        }
+        thumb_start := thumb.x if axis == 0 else thumb.y
         // A held thumb is drawn brighter.
         n->damage()
-        s.drag = axis
-        _drag_to(n, s, axis, pointer)
+        if _inside(thumb, e.x, e.y) {
+            s.grab = pointer - thumb_start
+            s.drag = axis
+            _drag_to(n, s, axis, pointer)
+        } else if .Shift in e.mods {
+            s.grab = (thumb.w if axis == 0 else thumb.h) * 0.5
+            s.drag = axis
+            _drag_to(n, s, axis, pointer)
+        } else {
+            s.paging = axis
+            s.page_dir = -1 if pointer < thumb_start else 1
+            s.pointer = {e.x, e.y}
+            s.page_started = time.tick_now()
+            s.page_last = s.page_started
+            step: [2]f32
+            step[axis] = s.page_dir * page_step(_view_length(s, axis))
+            smooth_by(n, step.x, step.y)
+            _held = n
+        }
         input.capture_pointer(auto_cast n)
         events.prevent_default(sig)
         events.stop_propagation(sig)
@@ -400,6 +479,11 @@ _on_move :: proc(sig: ^events.Event_Signal) {
     e := cast(^events.Mouse_Data)sig.data
     s := of(n)
     if s == nil do return
+    if s.paging >= 0 {
+        s.pointer = {e.x, e.y}
+        events.stop_propagation(sig)
+        return
+    }
     if s.drag >= 0 {
         _drag_to(n, s, s.drag, e.x if s.drag == 0 else e.y)
         events.stop_propagation(sig)
@@ -417,11 +501,51 @@ _on_move :: proc(sig: ^events.Event_Signal) {
 _on_up :: proc(sig: ^events.Event_Signal) {
     n := cast(^Node)sig.current_target
     s := of(n)
-    if s == nil || s.drag < 0 do return
+    if s == nil || (s.drag < 0 && s.paging < 0) do return
     n->damage()
     s.drag = -1
+    s.paging = -1
+    if _held == n do _held = nil
     input.release_pointer()
     events.stop_propagation(sig)
+}
+
+@(private)
+_view_length :: proc(s: ^Scroller, axis: int) -> f32 {
+    return s.viewport.w if axis == 0 else s.viewport.h
+}
+
+@(private)
+_page :: proc(n: ^Node, s: ^Scroller, axis: int, distance: f32) {
+    wanted := s.offset
+    wanted[axis] += distance
+    to(n, wanted.x, wanted.y)
+}
+
+@(private)
+_hold :: proc(im: ^input.Input_State, now: time.Tick) {
+    n := _held
+    s := of(n)
+    if s == nil || s.paging < 0 {
+        _held = nil
+        return
+    }
+    axis := s.paging
+    track, thumb, ok := _bar(s, axis)
+    if !ok do return
+    pointer := s.pointer[axis]
+    start := thumb.x if axis == 0 else thumb.y
+    length := thumb.w if axis == 0 else thumb.h
+    beyond := pointer >= start + length if s.page_dir > 0 else pointer < start
+    beyond = beyond && _inside(track, s.pointer.x, s.pointer.y)
+    waited := f32(time.duration_seconds(time.tick_diff(s.page_started, now))) >= PAGE_REPEAT_DELAY
+    if !beyond || !waited {
+        s.page_last = now
+        return
+    }
+    seconds := min(f32(time.duration_seconds(time.tick_diff(s.page_last, now))), 0.05)
+    s.page_last = now
+    _page(n, s, axis, s.page_dir * page_step(_view_length(s, axis)) * PAGES_PER_SECOND * seconds)
 }
 
 @(private)

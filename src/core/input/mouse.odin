@@ -5,6 +5,12 @@ import "src:core/events"
 import "src:core/node"
 import "src:core/hit_test"
 
+Scroll_Tick: proc(im: ^Input_State, now: time.Tick)
+
+scroll_tick :: proc(im: ^Input_State, now: time.Tick) {
+    if Scroll_Tick != nil do Scroll_Tick(im, now)
+}
+
 // make this node get every pointer event until you release, used for drags
 capture_pointer :: proc(node: ^node.Node) {
     if _active_input_state != nil do _active_input_state.captured = node
@@ -84,12 +90,15 @@ on_mouse_down :: proc(im: ^Input_State, button: int, mods: events.Mods = {}) {
     _active_input_state = im
     // glfw only gives mods on the button callback
     im.mods = mods
+    if _autoscroll_press(im, button) do return
     target := hit_test.hit_test(im.root, im.mouse_x, im.mouse_y)
     im.pressed = target
 
     ev := events.Mouse_Data{x = im.mouse_x, y = im.mouse_y, button = button, mods = im.mods}
     result := dispatch(target, events.MOUSE_DOWN_EVENT, &ev)
     down_cancelled := result.cancelled
+
+    if button == AUTOSCROLL_BUTTON && !down_cancelled && im.captured == nil do _autoscroll_begin(im, target)
 
     if button == 0 && !down_cancelled do focus(im, focus_target(target))
 
@@ -101,6 +110,10 @@ on_mouse_down :: proc(im: ^Input_State, button: int, mods: events.Mods = {}) {
 
 on_mouse_up :: proc(im: ^Input_State, button: int) {
     _active_input_state = im
+    if _autoscroll_release(im, button) {
+        im.pressed = nil
+        return
+    }
     if button == 0 && release_for_drag(im, im.mouse_x, im.mouse_y) {
         im.captured = nil
         return

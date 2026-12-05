@@ -12,6 +12,7 @@ import "src:core/hit_test"
 import "src:core/events"
 import "src:core/redraw"
 import "src:core/render"
+import "src:core/telemetry"
 
 IDLE_INTERVAL :: 100 * time.Millisecond
 IDLE_AFTER    :: time.Second
@@ -146,6 +147,7 @@ handle :: proc(w: ^Window, ev: EVENT) {
     case TYPED:
         input.on_text(&w.input, e.codepoint)
     case FOCUS_CHANGED:
+        if !e.focused do input.autoscroll_stop(&w.input)
         event_type := events.WINDOW_FOCUS_EVENT if e.focused else events.WINDOW_BLUR_EVENT
         _emit_window(w, event_type)
     case TRAY:
@@ -157,6 +159,7 @@ handle :: proc(w: ^Window, ev: EVENT) {
 update :: proc(w: ^Window) -> bool {
     make_current(w)
     if !_continue_after_close_request(w) do return false
+    telemetry.frame_begin()
     poll_start := common.profile_begin(.Poll)
     _pace(w)
     common.profile_end(.Poll, poll_start)
@@ -169,6 +172,8 @@ update :: proc(w: ^Window) -> bool {
     selected, selection := w.input.selection.valid, w.input.selection.range
     defer if w.input.selection.valid != selected || w.input.selection.range != selection do redraw.mark()
     input.selection_tick(&w.input, time.tick_now())
+    input.autoscroll_tick(&w.input, time.tick_now())
+    input.scroll_tick(&w.input, time.tick_now())
     dispatch_start := common.profile_begin(.Dispatch)
     for ev, i in w.queue {
         if _, is_move := ev.(MOUSE_MOVED); is_move && i + 1 < len(w.queue) {

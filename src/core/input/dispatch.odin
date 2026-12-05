@@ -2,6 +2,7 @@ package input
 
 import "src:core/events"
 import "src:core/hit_test"
+import "src:core/telemetry"
 
 // sends an event through tree, invoking the affected event listeners in the appropriate order
 dispatch :: proc(target: ^Node, type: string, data: rawptr = nil) -> events.Event_Signal {
@@ -40,13 +41,13 @@ dispatch :: proc(target: ^Node, type: string, data: rawptr = nil) -> events.Even
 	for i in 0 ..< len(chain) - 1 {
 		n := chain[i]
 		s.current_target = n
-		if !events.emit_local(&n.bus, &s) do return s
+		if !_emit(n, &s) do return s
 		if s.propagation_stopped do return s
 	}
 
 	s.phase = .Target
 	s.current_target = target
-	if !events.emit_local(&target.bus, &s) do return s
+	if !_emit(target, &s) do return s
 	if s.propagation_stopped do return s
 
 	// bubble goes back up from the target's parent to the root
@@ -54,7 +55,7 @@ dispatch :: proc(target: ^Node, type: string, data: rawptr = nil) -> events.Even
 	for i := len(chain) - 2; i >= 0; i -= 1 {
 		n := chain[i]
 		s.current_target = n
-		if !events.emit_local(&n.bus, &s) do return s
+		if !_emit(n, &s) do return s
 		if s.propagation_stopped do return s
 	}
 
@@ -64,4 +65,11 @@ dispatch :: proc(target: ^Node, type: string, data: rawptr = nil) -> events.Even
 		events.emit_local(window_bus, &s)
 	}
 	return s
+}
+
+@(private = "file")
+_emit :: proc(n: ^Node, s: ^events.Event_Signal) -> bool {
+	previous := telemetry.owner_enter(n.telemetry_id)
+	defer telemetry.owner_leave(previous)
+	return events.emit_local(&n.bus, s)
 }
