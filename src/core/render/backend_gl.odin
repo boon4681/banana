@@ -454,7 +454,7 @@ _clear :: proc(target: Render_Target, color: common.Color, scissor: Maybe(common
     target_w, target_h := _bind_target(target)
     if r, ok := scissor.?; ok {
         gl.Enable(gl.SCISSOR_TEST)
-        gl.Scissor(i32(r.x), max(i32(target_h) - i32(r.y) - i32(r.h), 0), i32(r.w), i32(r.h))
+        gl.Scissor(i32(r.x), i32(target_h) - i32(r.y) - i32(r.h), i32(r.w), i32(r.h))
     } else {
         gl.Disable(gl.SCISSOR_TEST)
     }

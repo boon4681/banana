@@ -303,9 +303,8 @@ _scissor :: proc(target_height: int, scissor: Maybe(common.Rect)) {
         gl.Disable(gl.SCISSOR_TEST)
         return
     }
-    y_bottom := i32(target_height) - i32(r.y) - i32(r.h)
     gl.Enable(gl.SCISSOR_TEST)
-    gl.Scissor(i32(r.x), max(y_bottom, 0), i32(r.w), i32(r.h))
+    gl.Scissor(i32(r.x), i32(target_height) - i32(r.y) - i32(r.h), i32(r.w), i32(r.h))
 }
 
 @(private="file")
@@ -335,7 +334,7 @@ _clear :: proc(target: Render_Target, color: common.Color, scissor: Maybe(common
     _, target_h := _bind_target(target)
     if r, ok := scissor.?; ok {
         gl.Enable(gl.SCISSOR_TEST)
-        gl.Scissor(i32(r.x), max(i32(target_h) - i32(r.y) - i32(r.h), 0), i32(r.w), i32(r.h))
+        gl.Scissor(i32(r.x), i32(target_h) - i32(r.y) - i32(r.h), i32(r.w), i32(r.h))
     } else {
         gl.Disable(gl.SCISSOR_TEST)
     }
@@ -866,6 +865,24 @@ _stencil_push :: proc() {
     bit := u32(1) << u32(_state.stencil_depth)
     gl.ColorMask(false, false, false, false)
     gl.StencilMask(bit)
+
+    // an earlier clip at this depth in the same frame left its bit set, so zero it everywhere
+    // or this clip also passes inside the old shape. Clip edges off so the shader discard nothing.
+    width, height := _bind_target(_state.layer)
+    fullscreen := [4]Vertex{
+        {pos = {0, 0}},
+        {pos = {f32(width), 0}},
+        {pos = {f32(width), f32(height)}},
+        {pos = {0, f32(height)}},
+    }
+    indices := [6]u32{0, 1, 2, 0, 2, 3}
+    edges := clip_edge_count
+    clip_edge_count = 0
+    gl.StencilFunc(gl.ALWAYS, 0, 0)
+    gl.StencilOp(gl.KEEP, gl.KEEP, gl.ZERO)
+    _draw(_state.layer, fullscreen[:], indices[:], INVALID_TEXTURE, nil, .Opaque)
+    clip_edge_count = edges
+
     gl.StencilFunc(gl.ALWAYS, i32(bit), bit)
     gl.StencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
 }
