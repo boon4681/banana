@@ -68,6 +68,7 @@ build_ctx :: proc(n: ^Node, clips: []^Node, parent_world: common.Mat3x3, allocat
     // stable sort cuz css keep tree order for equal z-index
     slice.stable_sort_by(neg[:], less_z)
     slice.stable_sort_by(pos[:], less_z)
+    lift_overlays(&pos, n)
 
     ctx.neg = make([]Stacking_Context, len(neg), allocator)
     for p, i in neg do ctx.neg[i] = build_ctx(p.node, p.clips, world, allocator)
@@ -104,4 +105,30 @@ collect :: proc(
 @(private)
 less_z :: proc(a, b: Pending) -> bool {
     return a.node.z_index < b.node.z_index
+}
+
+@(private)
+lift_overlays :: proc(pos: ^[dynamic]Pending, root: ^Node) {
+    for i := len(pos) - 1; i >= 0; i -= 1 {
+        owner := pos[i].node.parent
+        if owner == nil || owner.scroll == nil do continue
+        inner := owner.scroll.inner
+        if inner == nil || pos[i].node == inner do continue
+        last := i
+        for j in i + 1 ..< len(pos) {
+            if inside(pos[j].node, inner, root) do last = j
+        }
+        if last == i do continue
+        p := pos[i]
+        ordered_remove(pos, i)
+        inject_at(pos, last, p)
+    }
+}
+
+@(private)
+inside :: proc(n, ancestor, root: ^Node) -> bool {
+    for at := n; at != nil && at != root; at = at.parent {
+        if at == ancestor do return true
+    }
+    return false
 }
