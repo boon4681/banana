@@ -67,6 +67,8 @@ _forget_avail :: proc(root: ^Node, _: rawptr) {
 }
 
 update :: proc(root: ^Node, avail_w, avail_h: f32) {
+    layout_start := common.profile_begin(.Layout)
+    defer common.profile_end(.Layout, layout_start)
     redraw.tick_begin()
     defer redraw.tick_end()
     if w := get_window(root); w != nil && w.loop != nil {
@@ -78,12 +80,13 @@ update :: proc(root: ^Node, avail_w, avail_h: f32) {
     flush_pending_free()
     if style_hooks.flush != nil do style_hooks.flush(root, avail_w, avail_h)
 
+    cfg := cast(YG.ConfigRef)YG.ConfigGetDefault()
     scale: f32 = 1
     if w := get_window(root); w != nil && w.scale > 0 do scale = w.scale
     scale_changed := scale != _point_scale
     if scale_changed {
         _point_scale = scale
-        YG.ConfigSetPointScaleFactor(cast(YG.ConfigRef)YG.ConfigGetDefault(), scale)
+        YG.ConfigSetPointScaleFactor(cfg, scale)
     }
 
     prev, seen := _last_avail[root]
@@ -94,16 +97,33 @@ update :: proc(root: ^Node, avail_w, avail_h: f32) {
 
     nodes := make([dynamic]^Node, 0, 4096)
     defer delete(nodes)
+    // Bug fix unsettled squeezed-flex pass can
+    // push subtrees to huge coordinates where f32 pixel rounding collapses or just blows up sizes
+    // and Yoga cache won't re-round clean subtrees after pins land.
+    unrounded := false
     if changed {
         release_pins(root)
+        YG.ConfigSetPointScaleFactor(cfg, 0)
+        unrounded = true
         YG.NodeCalculateLayout(root.raw, avail_w, avail_h, .LTR)
     }
     for _ in 0 ..< SETTLE_PASSES {
         again := style_hooks.settle != nil && style_hooks.settle(root)
         if (changed || again) && apply_auto_min(root) do again = true
         if !again do break
+        if !unrounded {
+            YG.ConfigSetPointScaleFactor(cfg, 0)
+            unrounded = true
+        }
         changed = true
         YG.NodeCalculateLayout(root.raw, avail_w, avail_h, .LTR)
+    }
+    if unrounded {
+        YG.ConfigSetPointScaleFactor(cfg, scale)
+        YG.NodeCalculateLayout(root.raw, avail_w, avail_h, .LTR)
+        if style_hooks.settle != nil && style_hooks.settle(root) {
+            YG.NodeCalculateLayout(root.raw, avail_w, avail_h, .LTR)
+        }
     }
     cache_rects(&nodes, root, 0)
 

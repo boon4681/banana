@@ -61,7 +61,7 @@ pin :: proc(n: ^Node, axis: int, size: f32) {
     held := size
     if YG.NodeStyleGetBoxSizing(raw) == .ContentBox do held = max(held - frame(raw, axis), 0)
     if !pinned(n) {
-        if n.flex_pin == nil do n.flex_pin = new(node.Flex_Pin, runtime.heap_allocator())
+        if n.flex_pin == nil do n.flex_pin = new(node.Flex_Pin, runtime.default_allocator())
         n.flex_pin.basis = YG.NodeStyleGetFlexBasis(raw)
         n.flex_pin.grow = YG.NodeStyleGetFlexGrow(raw)
         n.flex_pin.shrink = YG.NodeStyleGetFlexShrink(raw)
