@@ -1,0 +1,14 @@
+.{
+    .name = .banana_libc,
+    .version = "0.0.0",
+    .fingerprint = 0xc21e39c678fda162,
+    .minimum_zig_version = "0.15.1",
+    .dependencies = .{
+        .nasm = .{
+            .url = "https://www.nasm.us/pub/nasm/releasebuilds/3.02/nasm-3.02.tar.gz",
+            .hash = "N-V-__8AAC__KwG_NIfKrVmRibYoujc7TY4v2H6DUdIeMZy8",
+            .lazy = true,
+        },
+    },
+    .paths = .{""},
+}
