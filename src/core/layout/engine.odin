@@ -30,6 +30,9 @@ _deferred: [dynamic]Deferred
 _pending_free: [dynamic]^Node
 
 @(private, thread_local)
+_nodes: [dynamic]^Node
+
+@(private, thread_local)
 _last_avail: map[^Node][2]f32
 
 @(thread_local)
@@ -54,6 +57,9 @@ scheduler_shutdown :: proc() {
     signal.free_graph()
     delete(_deferred)
     delete(_pending_free)
+    delete(_nodes)
+    _nodes = nil
+    node.free_fast_abs_queue()
     delete(_last_avail)
     // a root freed after this still run _forget_avail, so leave the map nil not dangling
     _last_avail = nil
@@ -73,12 +79,24 @@ update :: proc(root: ^Node, avail_w, avail_h: f32) {
     defer redraw.tick_end()
     if w := get_window(root); w != nil && w.loop != nil {
         // do event loop if window contain one
+        loop_start := common.profile_begin(.Event_Loop)
         w.loop->update()
+        common.profile_end(.Event_Loop, loop_start)
     }
+    signal_start := common.profile_begin(.Signal_Flush)
     signal.flush()
+    common.profile_end(.Signal_Flush, signal_start)
+
+    deferred_start := common.profile_begin(.Deferred)
     run_deferred()
     flush_pending_free()
-    if style_hooks.flush != nil do style_hooks.flush(root, avail_w, avail_h)
+    common.profile_end(.Deferred, deferred_start)
+
+    if style_hooks.flush != nil {
+        style_start := common.profile_begin(.Style_Flush)
+        style_hooks.flush(root, avail_w, avail_h)
+        common.profile_end(.Style_Flush, style_start)
+    }
 
     cfg := cast(YG.ConfigRef)YG.ConfigGetDefault()
     scale: f32 = 1
@@ -91,74 +109,125 @@ update :: proc(root: ^Node, avail_w, avail_h: f32) {
 
     prev, seen := _last_avail[root]
     size_changed := !seen || prev != [2]f32{avail_w, avail_h}
-    changed := size_changed || scale_changed || YG.NodeIsDirty(root.raw)
+    root_dirty := YG.NodeIsDirty(root.raw)
+    changed := size_changed || scale_changed || root_dirty
+    if size_changed do common.profile_count(.Layout_Size_Changed)
+    if scale_changed do common.profile_count(.Layout_Scale_Changed)
+    if root_dirty do common.profile_count(.Layout_Root_Dirty)
     if !seen do root->add_hook(.Before_Free, _forget_avail, nil)
     _last_avail[root] = {avail_w, avail_h}
 
-    nodes := make([dynamic]^Node, 0, 4096)
-    defer delete(nodes)
+    clear(&_nodes)
+    nodes := &_nodes
     // Bug fix unsettled squeezed-flex pass can
     // push subtrees to huge coordinates where f32 pixel rounding collapses or just blows up sizes
     // and Yoga cache won't re-round clean subtrees after pins land.
+    fast_moved := node.take_fast_abs_moved()
     unrounded := false
     if changed {
-        release_pins(root)
-        YG.ConfigSetPointScaleFactor(cfg, 0)
-        unrounded = true
-        YG.NodeCalculateLayout(root.raw, avail_w, avail_h, .LTR)
-    }
-    for _ in 0 ..< SETTLE_PASSES {
-        again := style_hooks.settle != nil && style_hooks.settle(root)
-        if (changed || again) && apply_auto_min(root) do again = true
-        if !again do break
-        if !unrounded {
-            YG.ConfigSetPointScaleFactor(cfg, 0)
-            unrounded = true
+        if size_changed || scale_changed {
+            node.flush_fast_abs()
         }
-        changed = true
-        YG.NodeCalculateLayout(root.raw, avail_w, avail_h, .LTR)
+        pins_start := common.profile_begin(.Release_Pins)
+        release_pins(root, size_changed || scale_changed)
+        common.profile_end(.Release_Pins, pins_start)
+        _calculate(root, avail_w, avail_h)
+        for _ in 0 ..< SETTLE_PASSES {
+            again := _settle(root)
+            absurd := false
+            if changed || again {
+                pinned_any, hit_absurd := _auto_min(root)
+                if pinned_any do again = true
+                if hit_absurd do absurd = true
+            }
+            if !again do break
+            common.profile_count(.Layout_Settle_Again)
+            if absurd && !unrounded {
+                YG.ConfigSetPointScaleFactor(cfg, 0)
+                unrounded = true
+            }
+            changed = true
+            _calculate(root, avail_w, avail_h)
+        }
     }
     if unrounded {
         YG.ConfigSetPointScaleFactor(cfg, scale)
-        YG.NodeCalculateLayout(root.raw, avail_w, avail_h, .LTR)
-        if style_hooks.settle != nil && style_hooks.settle(root) {
-            YG.NodeCalculateLayout(root.raw, avail_w, avail_h, .LTR)
+        _calculate(root, avail_w, avail_h)
+        if _settle(root) {
+            common.profile_count(.Layout_Settle_Again)
+            _calculate(root, avail_w, avail_h)
         }
     }
-    cache_rects(&nodes, root, 0)
+    rects_start := common.profile_begin(.Cache_Rects)
+    cache_rects(nodes, root, 0)
+    common.profile_end(.Cache_Rects, rects_start)
+    common.profile_count(.Layout_Nodes, len(nodes^))
 
     if changed {
-        for n in nodes do notify_layout(n)
+        notify_start := common.profile_begin(.Notify_Layout)
+        for n in nodes^ do notify_layout(n)
+        common.profile_end(.Notify_Layout, notify_start)
     }
 
-    for n in nodes do process(n)
+    process_start := common.profile_begin(.Node_Process)
+    for n in nodes^ do process(n)
+    common.profile_end(.Node_Process, process_start)
 
+    scroll_start := common.profile_begin(.Scroll_Update)
     scrolled := false
-    for n in nodes {
+    for n in nodes^ {
         port := n.scroll
         if port == nil || n.freed do continue
         if port.update != nil do port.update(n, changed)
         if port.offset != port.applied do scrolled = true
     }
     if scrolled {
-        clear(&nodes)
-        cache_rects(&nodes, root, 0)
-        for n in nodes {
+        clear(nodes)
+        cache_rects(nodes, root, 0)
+        for n in nodes^ {
             if port := n.scroll; port != nil && port.update != nil && !n.freed do port.update(n, false)
         }
+        common.profile_count(.Layout_Scrolled)
     }
+    common.profile_end(.Scroll_Update, scroll_start)
 
-    for n in nodes {
+    sticky_start := common.profile_begin(.Sticky)
+    for n in nodes^ {
         if !n.freed do stick(n)
     }
+    common.profile_end(.Sticky, sticky_start)
 
     // rects are final here, so damage can be recorded now
     // a node that moved repaint its old and new spot, and damage asked for before layout use the final spot
+    damage_start := common.profile_begin(.Settle_Damage)
     waiting := redraw.take_pending()
     // a window that always repaint whole only need to know something moved, not where
-    if (changed || scrolled) && redraw.whole() do redraw.mark()
-    if changed || scrolled || waiting do root->settle_damage()
+    if (changed || scrolled || fast_moved) && redraw.whole() do redraw.mark()
+    if changed || scrolled || fast_moved || waiting do root->settle_damage()
     redraw.end_epoch()
+    common.profile_end(.Settle_Damage, damage_start)
+}
+
+@(private = "file")
+_calculate :: proc(root: ^Node, avail_w, avail_h: f32) {
+    start := common.profile_begin(.Yoga_Calculate)
+    YG.NodeCalculateLayout(root.raw, avail_w, avail_h, .LTR)
+    common.profile_end(.Yoga_Calculate, start)
+}
+
+@(private = "file")
+_settle :: proc(root: ^Node) -> bool {
+    if style_hooks.settle == nil do return false
+    start := common.profile_begin(.Style_Settle)
+    defer common.profile_end(.Style_Settle, start)
+    return style_hooks.settle(root)
+}
+
+@(private = "file")
+_auto_min :: proc(root: ^Node) -> (bool, bool) {
+    start := common.profile_begin(.Auto_Min_Size)
+    defer common.profile_end(.Auto_Min_Size, start)
+    return apply_auto_min_checked(root)
 }
 
 @(private)
@@ -199,6 +268,7 @@ run_deferred :: proc() {
     if len(_deferred) == 0 do return
     batch := _deferred
     _deferred = make([dynamic]Deferred)
+    common.profile_count(.Deferred_Calls, len(batch))
     for d in batch do d.callback(d.state)
     delete(batch)
 }
@@ -206,13 +276,40 @@ run_deferred :: proc() {
 @(private)
 flush_pending_free :: proc() {
     if len(_pending_free) == 0 do return
-    for n in _pending_free do n->free()
-    clear(&_pending_free)
+    batch := _pending_free
+    _pending_free = make([dynamic]^Node)
+    queued := make(map[^Node]bool, len(batch), context.temp_allocator)
+    for n in batch {
+        if n != nil && !n.freed do queued[n] = true
+    }
+    for n in batch {
+        if n == nil || !queued[n] do continue
+        covered := false
+        for p := n.parent; p != nil; p = p.parent {
+            if queued[p] {
+                covered = true
+                break
+            }
+        }
+        if !covered {
+            for o := n.owner; o != nil; o = o.owner {
+                if queued[o] {
+                    covered = true
+                    break
+                }
+            }
+        }
+        if covered do continue
+        queued[n] = false
+        common.profile_count(.Nodes_Freed)
+        n->free()
+    }
+    delete(batch)
 }
 
-@(private)
+@(private, optimization_mode="favor_size")
 cache_rects :: proc(nodes: ^[dynamic]^Node, n: ^Node, origin: [2]f32, scrolled: [2]f32 = 0) {
-    if n.freed do return
+    if n.freed || node.is_hidden(n) do return
     shown := origin
     behind := scrolled
     if node.Resolve_Fixed(n) {
@@ -222,9 +319,11 @@ cache_rects :: proc(nodes: ^[dynamic]^Node, n: ^Node, origin: [2]f32, scrolled: 
     // read straight from yoga, this run for every node every tick and get_rect cost several times the reads
     raw := n.raw
     n.rect = {
-        YG.NodeLayoutGetLeft(raw) + shown.x, YG.NodeLayoutGetTop(raw) + shown.y,
+        YG.NodeLayoutGetLeft(raw) + n.fast_abs.delta.x + shown.x,
+        YG.NodeLayoutGetTop(raw) + n.fast_abs.delta.y + shown.y,
         YG.NodeLayoutGetWidth(raw), YG.NodeLayoutGetHeight(raw),
     }
+    YG.NodeSetHasNewLayout(raw, false)
     append(nodes, n)
     at := [2]f32{n.rect.x, n.rect.y}
     if port := n.scroll; port != nil {
