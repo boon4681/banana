@@ -154,7 +154,7 @@ _draw :: proc(n: ^Radio) {
     p := painter.get()
     r := common.Rect{n.rect.x, n.rect.y + (n.rect.h - SIZE) * 0.5, SIZE, SIZE}
     fill, edge, mark := st.background, st.border_color, st.mark
-    if n.disabled {
+    if n.disabled && !st.managed {
         fill.a /= 2
         for &side in edge do side.a /= 2
         mark.a /= 2

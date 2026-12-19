@@ -59,7 +59,8 @@ _Data :: struct {
     caret_visible: bool,
     blink_last:    time.Tick,
 
-    scroll_y: f32, // px
+    scroll_y:        f32, // px
+    scroll_to_caret: bool,
     // What `display` was last given, so the color is only set when it changes.
     display_color: Maybe(Color),
     // Layout resets the caret node's rect every tick, so the last one given is kept here.
@@ -106,6 +107,7 @@ New :: proc(placeholder: string = "", style: Textarea_Style = {}, key: Maybe(str
     d.display = node.New("display")
     d.display->style()->set_flex_shrink(0)
     (cast(^node.Style)d.display._internal_style).text.align = .Left
+    (cast(^node.Style)d.display._internal_style).text.white_space = .Pre_Wrap
 
     d.text_n = text_node.New(placeholder)
 
@@ -197,7 +199,7 @@ _metrics :: proc(n: ^Textarea) -> text_edit.Metrics {
         lh_em = text.line_height(ts.font, ts.font_weight)
     }
     max_w_em: f32 = 0
-    content_w := n->get_rect(.Padding).w
+    content_w := n->get_rect(.Content).w
     if size > 0 && content_w > 0 do max_w_em = content_w / size
     return text_edit.Metrics{
         font           = ts.font,
@@ -212,6 +214,7 @@ _metrics :: proc(n: ^Textarea) -> text_edit.Metrics {
 _reset_blink :: proc(d: ^_Data) {
     d.caret_visible = true
     d.blink_last = time.tick_now()
+    d.scroll_to_caret = true
 }
 
 @(private = "file")
@@ -289,7 +292,7 @@ _on_mouse_up :: proc(s: ^events.Event_Signal) {
 @(private = "file")
 _max_scroll_y :: proc(n: ^Textarea, d: ^_Data) -> f32 {
     _, content_h := text_edit.content_extent_px(&d.ed, _metrics(n))
-    viewport := n->get_rect(.Padding)
+    viewport := n->get_rect(.Content)
     return max(content_h - viewport.h, 0)
 }
 
@@ -326,6 +329,7 @@ _copy :: proc(d: ^_Data) {
 @(private = "file")
 _on_key_down :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
+    if n.disabled do return
     d := _data(n)
     e := cast(^events.Key_Data)s.data
     ctrl := .Ctrl in e.mods || .Super in e.mods
@@ -363,7 +367,7 @@ _on_key_down :: proc(s: ^events.Event_Signal) {
             events.prevent_default(s)
         }
     case .X:
-        if ctrl && !n.readonly && !n.disabled {
+        if ctrl && !n.readonly && !n.disabled && text_edit.has_selection(&d.ed) {
             _copy(d)
             changed = text_edit.delete_forward(&d.ed)
         }
@@ -496,9 +500,12 @@ _process :: proc(n: ^Textarea) {
     caret_x, caret_y := text_edit.caret_xy_px(&d.ed, m)
     line_h_px := m.line_height_em * m.size
 
-    viewport := n->get_rect(.Padding)
-    if caret_y + line_h_px - d.scroll_y > viewport.h do d.scroll_y = caret_y + line_h_px - viewport.h
-    if caret_y - d.scroll_y < 0 do d.scroll_y = caret_y
+    viewport := n->get_rect(.Content)
+    if d.scroll_to_caret {
+        if caret_y + line_h_px - d.scroll_y > viewport.h do d.scroll_y = caret_y + line_h_px - viewport.h
+        if caret_y - d.scroll_y < 0 do d.scroll_y = caret_y
+        d.scroll_to_caret = false
+    }
     d.scroll_y = clamp(d.scroll_y, 0, _max_scroll_y(n, d))
     shift := [2]f32{0, -d.scroll_y}
     caret := common.Rect{

@@ -1,6 +1,7 @@
 package button
 
 import "src:core/events"
+import "src:core/input"
 import "src:core/node"
 import "src:core/painter"
 import "src:ui/text_node"
@@ -17,9 +18,6 @@ Button_Style :: struct {
 Button :: struct {
     using node: Node,
     style: proc(self: ^Button) -> ^Button_Style,
-
-    // Fired on a click.
-    onclick: proc(self: ^Button),
 
     set_text: proc(self: ^Button, text: string),
 
@@ -54,7 +52,6 @@ New :: proc(text: string = "", style: Button_Style = {}, key: Maybe(string) = ni
     n->on(events.MOUSE_LEAVE_EVENT, _on_leave)
     n->on(events.MOUSE_DOWN_EVENT, _on_down)
     n->on(events.MOUSE_UP_EVENT, _on_up)
-    n->on(events.MOUSE_CLICK_EVENT, _on_click)
     n->on(events.KEY_DOWN_EVENT, _on_key)
     n.focusable = true
     return n
@@ -73,11 +70,11 @@ _set_text :: proc(n: ^Button, text: string) {
 
 @(private="file")
 _on_key :: proc(s: ^events.Event_Signal) {
-    n := _from_signal(s)
     e := cast(^events.Key_Data)s.data
     if s.target != s.current_target || e.repeat do return
     if e.code != .Enter && e.code != .Space && e.code != .KP_Enter do return
-    if n.onclick != nil do n->onclick()
+    click := events.Mouse_Data{mods = e.mods}
+    input.dispatch(auto_cast(s.current_target), events.MOUSE_CLICK_EVENT, &click)
     events.prevent_default(s)
 }
 
@@ -137,14 +134,6 @@ _on_down :: proc(s: ^events.Event_Signal) {
 _on_up :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
     _show(n, n._hovered, false)
-}
-
-@(private="file")
-_on_click :: proc(s: ^events.Event_Signal) {
-    n := _from_signal(s)
-    e := cast(^events.Mouse_Data)s.data
-    if e.button != 0 do return
-    if n.onclick != nil do n->onclick()
 }
 
 @(private="file")

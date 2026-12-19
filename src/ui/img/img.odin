@@ -1,5 +1,6 @@
 package img
 
+import "core:slice"
 import "core:strings"
 import "core:time"
 import "src:core/common"
@@ -66,8 +67,9 @@ _Kind :: enum {
 
 @(private="file")
 _Img_Data :: struct {
-    src:     string,
-    kind:    _Kind,
+    src:           string,
+    pending_bytes: []u8, // encoded bytes stashed when set before the node has a window
+    kind:          _Kind,
     pending: bool, // src set but not decoded yet
     err:     Error,
 
@@ -294,6 +296,14 @@ _awake :: proc(n: ^Img_Node) {
     if layout.get_window(auto_cast(n)) == nil do return
     d.pending = false
 
+    if d.pending_bytes != nil {
+        bytes := d.pending_bytes
+        d.pending_bytes = nil
+        defer delete(bytes)
+        d.err = _load(n, bytes)
+        return
+    }
+
     encoded, ok := _read_source(d.src)
     if !ok {
         d.err = .File_Read_Failed
@@ -318,6 +328,8 @@ _set_src_bytes :: proc(n: ^Img_Node, src: []u8) {
 _set_src_string :: proc(n: ^Img_Node, src: string) {
     d := _data(n)
     delete(d.src)
+    delete(d.pending_bytes)
+    d.pending_bytes = nil
     d.err = .None
     if src == "" {
         d.src = ""
@@ -336,14 +348,31 @@ _set_src_string :: proc(n: ^Img_Node, src: string) {
 _set_bytes :: proc(n: ^Img_Node, encoded: []u8) -> Error {
     d := _data(n)
     if len(encoded) == 0 {
+        delete(d.pending_bytes)
+        d.pending_bytes = nil
+        d.pending = false
         d.err = .Empty_Input
         return d.err
+    }
+    // Raster formats need the window's renderer/allocator; defer decode until _awake if unmounted.
+    if !_looks_like_svg(encoded) && layout.get_window(auto_cast(n)) == nil {
+        _release(d)
+        delete(d.src)
+        d.src = ""
+        delete(d.pending_bytes)
+        d.pending_bytes = slice.clone(encoded)
+        d.pending = true
+        d.err = .None
+        n->dirty()
+        return .None
     }
     err := _load(n, encoded)
     d.err = err
     if err != .None do return err
     delete(d.src)
     d.src = ""
+    delete(d.pending_bytes)
+    d.pending_bytes = nil
     d.pending = false
     return .None
 }
@@ -484,6 +513,7 @@ _free :: proc(n: ^Img_Node) {
     d := _data(n)
     _release(d)
     delete(d.src)
+    delete(d.pending_bytes)
     free(d)
     free(n._internal_style)
 }

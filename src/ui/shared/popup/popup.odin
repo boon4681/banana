@@ -117,6 +117,7 @@ _item_leave :: proc(s: ^events.Event_Signal) {
 
 @(private = "file")
 _activate :: proc(index: int) {
+    if _open.menu == nil do return
     _open.active = index
     for child, i in _open.menu.children {
         (cast(^box.Box)child)->style().background = theme.ACCENT if i == index else common.Color{}

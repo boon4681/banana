@@ -104,7 +104,7 @@ _draw :: proc(n: ^Checkbox) {
     r := common.Rect{n.rect.x, n.rect.y + (n.rect.h - SIZE) * 0.5, SIZE, SIZE}
     fill, edge := st.background, st.border_color
     if n.checked && !n._styled do fill, edge = theme.PRIMARY, theme.PRIMARY
-    if n.disabled {
+    if n.disabled && !st.managed {
         fill.a /= 2
         for &side in edge do side.a /= 2
     }

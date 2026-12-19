@@ -12,6 +12,7 @@ Editor :: struct {
     shaped:        text.Shaped_Text,
     shaped_font:   ^text.Font_Set,
     shaped_weight: text.FontWeight,
+    shaped_revision: u64,
 
     lines:        []text.Line,
     lines_max_w:  f32, // em
@@ -156,11 +157,13 @@ delete_forward :: proc(e: ^Editor) -> bool {
 
 ensure_shaped :: proc(e: ^Editor, font: ^text.Font_Set, weight: text.FontWeight) {
     if font == nil do return
-    if e.shaped_font == font && e.shaped_weight == weight do return
+    revision := text.fallback_revision()
+    if e.shaped_font == font && e.shaped_weight == weight && e.shaped_revision == revision do return
     text.shaped_destroy(&e.shaped)
     e.shaped = text.shape(font, e.str, weight, spaces = .Preserve_Hanging if e.multiline else .Preserve)
     e.shaped_font = font
     e.shaped_weight = weight
+    e.shaped_revision = revision
     delete(e.lines)
     e.lines = nil
     e.lines_valid = false

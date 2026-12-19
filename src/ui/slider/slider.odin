@@ -153,7 +153,7 @@ _draw :: proc(n: ^Slider) {
     p := painter.get()
     r := n.rect
     track, range, thumb, ring := st.track, st.range, st.thumb, st.thumb_border
-    if n.disabled {
+    if n.disabled && !st.managed {
         track.a /= 2
         range.a /= 2
         thumb.a /= 2

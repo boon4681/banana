@@ -133,6 +133,7 @@ New :: proc(placeholder: string = "", style: Input_Style = {}, key: Maybe(string
     d.display = node.New("display")
     d.display->style()->set_flex_shrink(0)
     (cast(^node.Style)d.display._internal_style).text.align = .Left
+    (cast(^node.Style)d.display._internal_style).text.white_space = .Pre
 
     d.text_n = text_node.New(placeholder)
 
@@ -338,6 +339,7 @@ _copy :: proc(d: ^_Data) {
 @(private = "file")
 _on_key_down :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
+    if n.disabled do return
     d := _data(n)
     e := cast(^events.Key_Data)s.data
     if n.type == .File {
@@ -380,7 +382,7 @@ _on_key_down :: proc(s: ^events.Event_Signal) {
             events.prevent_default(s)
         }
     case .X:
-        if ctrl && !n.readonly && !n.disabled {
+        if ctrl && !n.readonly && !n.disabled && text_edit.has_selection(&d.ed) {
             _copy(d)
             changed = text_edit.delete_forward(&d.ed)
         }
@@ -502,7 +504,7 @@ _process :: proc(n: ^Input) {
         d.content->style()->set_min_height(line_h_px)
     }
 
-    viewport := n->get_rect(.Padding)
+    viewport := n->get_rect(.Content)
     if caret_x - d.scroll_x > viewport.w do d.scroll_x = caret_x - viewport.w
     if caret_x - d.scroll_x < 0 do d.scroll_x = caret_x
     d.scroll_x = max(d.scroll_x, 0)
