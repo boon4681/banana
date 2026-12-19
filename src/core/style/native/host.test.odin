@@ -4,6 +4,7 @@ package style_native
 import "core:testing"
 import style ".."
 import "src:core/common"
+import "src:core/events"
 import "src:core/node"
 import "src:core/input"
 import YG "src:yoga"
@@ -116,4 +117,102 @@ unbound_wrappers_are_transparent :: proc(t: ^testing.T) {
     testing.expect_value(t, YG.NodeStyleGetWidth(inner.raw).value, f32(50))
     testing.expect_value(t, YG.NodeStyleGetWidth(last.raw).unit, YG.Unit.Auto)
     root->free()
+}
+
+@(test)
+animation_events_reach_the_node_with_name_and_elapsed_time :: proc(t: ^testing.T) {
+    Seen :: struct {
+        types:   [8]string,
+        names:   [8]string,
+        elapsed: [8]f32,
+        count:   int,
+    }
+    record :: proc(s: ^events.Event_Signal) {
+        seen := cast(^Seen)(cast(^node.Node)s.current_target).data
+        e := events.Animation_Event{base = s, payload = auto_cast(s.data)}
+        seen.types[seen.count] = e.type
+        seen.names[seen.count] = e.animation_name
+        seen.elapsed[seen.count] = e.elapsed_time
+        seen.count += 1
+    }
+    n := node.New()
+    defer n->free()
+    seen: Seen
+    n.data = &seen
+    for type in ([]string{events.ANIMATION_START_EVENT, events.ANIMATION_ITERATION_EVENT, events.ANIMATION_END_EVENT, events.ANIMATION_CANCEL_EVENT}) {
+        n->on(type, record)
+    }
+    im: input.Input_State
+    h := create_host(&im); defer destroy_host(h)
+    id, _ := bind(h, n, "box")
+    set_classes(h, id, "pulse")
+    _, err := style.add_stylesheet(h.engine, {
+        version = style.IR_VERSION,
+        rules = []style.Rule{{
+            selectors = []style.Selector{{steps = []style.Selector_Step{{tests = []style.Selector_Test{{kind = .Class, name = "pulse"}}}}}},
+            motion = []style.Motion_Declaration{
+                {property = .Animation_Name, items = []style.Motion_Item{{name = "pulse"}}},
+                {property = .Animation_Duration, items = []style.Motion_Item{{seconds = 1}}},
+                {property = .Animation_Iteration_Count, items = []style.Motion_Item{{count = 2}}},
+            },
+        }},
+        keyframes = []style.Keyframes_Desc{{name = "pulse", frames = []style.Keyframe{
+            {offset = 0, declarations = []style.Declaration{{property = .Opacity, value = style.number(0)}}},
+            {offset = 1, declarations = []style.Declaration{{property = .Opacity, value = style.number(1)}}},
+        }}},
+    })
+    testing.expect_value(t, err, style.Error.None)
+
+    flush(h, 0)
+    flush(h, 1.5)
+    flush(h, 2.5)
+    set_classes(h, id, "")
+    flush(h, 3)
+
+    testing.expect_value(t, seen.count, 3)
+    testing.expect_value(t, seen.types[0], events.ANIMATION_START_EVENT)
+    testing.expect_value(t, seen.types[1], events.ANIMATION_ITERATION_EVENT)
+    testing.expect_value(t, seen.types[2], events.ANIMATION_END_EVENT)
+    testing.expect_value(t, seen.names[0], "pulse")
+    testing.expect_value(t, seen.elapsed[1], f32(1))
+    testing.expect_value(t, seen.elapsed[2], f32(2))
+}
+
+@(test)
+removing_a_running_animation_sends_animationcancel :: proc(t: ^testing.T) {
+    cancelled: f32 = -1
+    on_cancel :: proc(s: ^events.Event_Signal) {
+        out := cast(^f32)(cast(^node.Node)s.current_target).data
+        e := events.Animation_Event{base = s, payload = auto_cast(s.data)}
+        out^ = e.elapsed_time
+    }
+    n := node.New()
+    defer n->free()
+    n.data = &cancelled
+    n->on(events.ANIMATION_CANCEL_EVENT, on_cancel)
+    im: input.Input_State
+    h := create_host(&im); defer destroy_host(h)
+    id, _ := bind(h, n, "box")
+    set_classes(h, id, "spin")
+    style.add_stylesheet(h.engine, {
+        version = style.IR_VERSION,
+        rules = []style.Rule{{
+            selectors = []style.Selector{{steps = []style.Selector_Step{{tests = []style.Selector_Test{{kind = .Class, name = "spin"}}}}}},
+            motion = []style.Motion_Declaration{
+                {property = .Animation_Name, items = []style.Motion_Item{{name = "spin"}}},
+                {property = .Animation_Duration, items = []style.Motion_Item{{seconds = 4}}},
+            },
+        }},
+        keyframes = []style.Keyframes_Desc{{name = "spin", frames = []style.Keyframe{
+            {offset = 0, declarations = []style.Declaration{{property = .Opacity, value = style.number(0)}}},
+            {offset = 1, declarations = []style.Declaration{{property = .Opacity, value = style.number(1)}}},
+        }}},
+    })
+
+    flush(h, 0)
+    flush(h, 1)
+    set_classes(h, id, "")
+    flush(h, 1.5)
+
+    testing.expect_value(t, cancelled, f32(1.5))
 }

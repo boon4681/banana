@@ -6,6 +6,7 @@ import "core:slice"
 import "core:strings"
 import style ".."
 import "src:core/node"
+import "src:core/telemetry"
 import "src:core/common"
 import "src:core/events"
 import "src:core/text"
@@ -50,10 +51,11 @@ Binding :: struct {
     paint: Paint_Proc,
     component_states: States_Proc,
     alpha: f32,
-    restyled: bool,
+    restyled, layout_dirty, applied_once: bool,
+    changed_props: style.Property_Set,
     font: ^text.Font_Set,
     basis: Basis,
-    calc, transformed, fixed: bool,
+    calc, tracks_own_size, transformed, fixed: bool,
     fixed_offsets: [4]f32,
     parent_display: style.Keyword,
     grid, grid_stale, grid_settled: bool,
@@ -349,16 +351,22 @@ snap_borders :: proc(h: ^Host, c: ^style.Computed_Style) {
 }
 // restyle the bound nodes from input, tree and css changes
 // call it before layout and paint, and every frame while is_animating or animations freeze
+@(optimization_mode="favor_size")
 flush :: proc(h: ^Host, now: f64 = 0) -> ([]style.Change, style.Error) {
+    common.profile_count(.Style_Bindings, len(h.bindings))
+    sync_start := common.profile_begin(.Style_Sync)
+    defer if sync_start != {} { common.profile_end(.Style_Sync, sync_start) }
     for id, b in h.bindings {
         if authored := cast(^node.Style)b.node._internal_style; authored.inline_changed {
             authored.inline_changed = false
+            common.profile_count(.Style_Inline_Change)
             if err := style.set_inline(h.engine, id, authored.inline[:]); err != .None { return nil, err }
         }
         parent, previous, ok := relations(h, b.node)
         if !ok { return nil, .Invalid_Tree }
         if b.parent != parent || b.previous != previous {
             b.parent = parent; b.previous = previous
+            common.profile_count(.Style_Tree_Change)
             style.children_changed(h.engine, id)
         }
         states: style.State_Set
@@ -372,29 +380,88 @@ flush :: proc(h: ^Host, now: f64 = 0) -> ([]style.Change, style.Error) {
             if contains_target(b.node, h.input.focused) { states += {.Focus_Within} }
         }
         if b.component_states != nil { states += b.component_states(b.node) }
-        if b.input_states != states { b.input_states = states; style.states_changed(h.engine, id) }
-        if text := contains_text(h, b.node); b.text_content != text { b.text_content = text; style.children_changed(h.engine, id) }
+        if b.input_states != states {
+            b.input_states = states
+            common.profile_count(.Style_State_Change)
+            style.states_changed(h.engine, id)
+        }
+        if text := contains_text(h, b.node); b.text_content != text {
+            b.text_content = text
+            common.profile_count(.Style_Text_Change)
+            style.text_changed(h.engine, id)
+        }
     }
+    common.profile_end(.Style_Sync, sync_start)
+    sync_start = {}
+
+    faces_start := common.profile_begin(.Font_Faces)
     load_font_faces(h)
-    changes, err := style.update(h.engine, now)
+    common.profile_end(.Font_Faces, faces_start)
+
+    when telemetry.ENABLED || common.FRAME_PROFILE {
+        if h.engine.dirty { common.profile_count(.Style_Full_Restyle) }
+        if style.is_animating(h.engine) { common.profile_count(.Style_Animating) }
+    }
+    cascade_start := common.profile_begin(.Style_Cascade)
+    changes, err := style.update(h.engine, now, populate_style = false)
+    common.profile_end(.Style_Cascade, cascade_start)
     if err != .None { return nil, err }
     motion := slice.clone(style.motion_events(h.engine), context.temp_allocator)
+    if h.reapply { common.profile_count(.Style_Reapply) }
+    common.profile_count(.Style_Changes, len(changes))
+    for &change in changes { if change.affects_layout { common.profile_count(.Style_Layout_Changes) } }
+    apply_start := common.profile_begin(.Style_Apply)
     if len(changes) > 0 || h.reapply {
-        for change in changes { h.bindings[change.node].restyled = true }
+        INSET_PROPS :: style.Property_Set{.Top, .Right, .Bottom, .Left}
+        for &change in changes {
+            b := h.bindings[change.node]
+            b.restyled = true
+            b.changed_props += change.properties
+            if change.affects_layout do b.layout_dirty = true
+        }
         for id, b in h.bindings {
             alpha := flattened_alpha(h, id)
             parent_display := display_of_parent(h, b)
             if !b.restyled && !h.reapply && alpha == b.alpha && parent_display == b.parent_display { continue }
-            c, _ := style.presented_style(h.engine, id)
+            common.profile_count(.Style_Applied)
+            c_ptr, _ := style.presented_style_ptr(h.engine, id)
+            // Fast path: only top/right/bottom/left insets changed on an already-styled absolute node.
+            if b.applied_once && !h.reapply && alpha == b.alpha && parent_display == b.parent_display &&
+               b.changed_props != {} && (b.changed_props - INSET_PROPS) == {} &&
+               c_ptr != nil && c_ptr[.Position].keyword == .Absolute && !b.fixed {
+                b.node->damage()
+                parent_grid := false
+                if parent, bound := h.bindings[b.parent]; bound && parent.grid {
+                    parent.grid_stale = true
+                    parent_grid = true
+                }
+                can_defer := !parent_grid && b.node.parent != nil && b.node.parent.scroll == nil
+                b.basis = apply_insets(b.node, c_ptr, h.engine, can_defer)
+                b.calc = needs_basis_ptr(c_ptr) || fills_line_ptr(c_ptr, parent_display)
+                b.layout_dirty = false
+                b.restyled = false
+                b.changed_props = {}
+                continue
+            }
+            c := c_ptr^ if c_ptr != nil else style.Computed_Style{}
             snap_borders(h, &c)
             // damage before the style land so the rect where it's drawn now get repainted
             b.node->damage()
             applied := cast(^node.Style)b.node._internal_style
             measured_before := measured_text(applied.text)
-            apply_node(b.node, c, alpha, h.engine, parent_display)
+            layout_changed := b.layout_dirty || h.reapply || parent_display != b.parent_display
+            previous := telemetry.owner_enter(b.node.telemetry_id)
+            apply_node(b.node, c, alpha, h.engine, parent_display, layout_changed)
+            telemetry.owner_leave(previous)
+            if layout_changed { record_abs_base(b.node, c, h.engine) }
             b.parent_display = parent_display
-            b.grid_stale = true
-            if parent, bound := h.bindings[b.parent]; bound { parent.grid_stale = true }
+            b.layout_dirty = false
+            b.applied_once = true
+            b.changed_props = {}
+            if layout_changed {
+                b.grid_stale = true
+                if parent, bound := h.bindings[b.parent]; bound { parent.grid_stale = true }
+            }
             if b.grid && !grid_container(c[.Display].keyword) {
                 release_grid(h, b)
                 b.grid = false
@@ -409,6 +476,7 @@ flush :: proc(h: ^Host, now: f64 = 0) -> ([]style.Change, style.Error) {
             b.fixed_offsets = max(f32)
             if applied.sticky != nil || c[.Position].keyword == .Sticky { applied->set_sticky(sticky(c)) }
             b.basis = tracked_basis(b.node.raw, c)
+            b.tracks_own_size = deferred(c[.Row_Gap]) || deferred(c[.Column_Gap])
             apply_transform(h, b, c)
             apply_filter(h, id, b, c)
             scroll.set_look(b.node, {
@@ -427,6 +495,10 @@ flush :: proc(h: ^Host, now: f64 = 0) -> ([]style.Change, style.Error) {
         h.reapply = false
         hit_test.invalidate()
     }
+    common.profile_end(.Style_Apply, apply_start)
+
+    events_start := common.profile_begin(.Style_Events)
+    defer common.profile_end(.Style_Events, events_start)
     types := MOTION_EVENT_TYPES
     for &event in motion {
         b, bound := h.bindings[event.node]
@@ -454,12 +526,18 @@ apply_transform :: proc(h: ^Host, b: ^Binding, c: style.Computed_Style) -> (move
 }
 // fix up styles that need laid out sizes, like calc() with percent and transforms
 // call after layout. true means some sizes moved, so run layout again
+@(optimization_mode="favor_size")
 settle :: proc(h: ^Host) -> (relayout: bool) {
     moved := false
     for id, b in h.bindings {
         display, _ := style.presented_value(h.engine, id, .Display)
         if grid_container(display.keyword) && settle_grid(h, id, b) { relayout = true }
         if !b.calc && !b.transformed && !b.fixed { continue }
+        if b.calc && !b.transformed && !b.fixed {
+            basis := layout_basis(b.node.raw)
+            if !b.tracks_own_size { basis.own_width, basis.own_height = 0, 0 }
+            if basis == b.basis { continue }
+        }
         c, _ := style.presented_style(h.engine, id)
         snap_borders(h, &c)
         if b.fixed && settle_fixed(b.node.raw, c, &b.fixed_offsets) { relayout = true }
@@ -467,6 +545,7 @@ settle :: proc(h: ^Host) -> (relayout: bool) {
             if basis := tracked_basis(b.node.raw, c); basis != b.basis {
                 b.basis = basis
                 apply_layout(b.node.raw, c, h.engine, b.parent_display)
+                record_abs_base(b.node, c, h.engine)
                 b.grid_stale = true
                 if parent, bound := h.bindings[b.parent]; bound { parent.grid_stale = true }
                 relayout = true
@@ -519,16 +598,24 @@ cursor :: proc(h: ^Host) -> common.Cursor {
     if h.input == nil || h.input.hovered == nil { return .Arrow }
     hovered := h.input.hovered
     for at := hovered; at != nil; at = at.parent {
-        id, bound := h.handles[at]
-        if !bound { continue }
-        v, _ := style.presented_value(h.engine, id, .Cursor)
-        #partial switch v.keyword {
+        keyword: style.Keyword
+        if id, bound := h.handles[at]; bound {
+            v, _ := style.presented_value(h.engine, id, .Cursor)
+            keyword = v.keyword
+        } else if at._internal_style != nil {
+            keyword = (cast(^node.Style)at._internal_style).cursor
+            if keyword == .Auto { continue }
+        } else {
+            continue
+        }
+        #partial switch keyword {
         case .Pointer: return .Hand
         case .Text: return .Text
         case .Ew_Resize: return .Resize_EW
         case .Ns_Resize: return .Resize_NS
         case .Nwse_Resize: return .Resize_NWSE
         case .Nesw_Resize: return .Resize_NESW
+        case .None: return .None
         case .Auto:
             if hovered.text_content != nil && node.Resolve_User_Select(hovered) != .None { return .Text }
         }

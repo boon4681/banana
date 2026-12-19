@@ -28,7 +28,18 @@ decoration :: proc(c: style.Computed_Style, alpha: f32 = 1, e: ^style.Engine = n
     d.alpha = alpha
     d.shadows = transmute([]common.EffectShadow)style.shadows(e, c[.Box_Shadow])
     if gradient, ok := style.gradient(e, c[.Background_Image]); ok {
-        d.gradient = {kind = common.Gradient_Kind(gradient.kind), angle = gradient.angle, stops = transmute([]common.Gradient_Stop)gradient.stops}
+        d.gradient = {
+            kind           = common.Gradient_Kind(gradient.kind),
+            shape          = common.Gradient_Shape(gradient.shape),
+            extent         = common.Gradient_Extent(gradient.extent),
+            corner         = common.Gradient_Corner(gradient.corner),
+            angle          = gradient.angle,
+            size_px        = gradient.size_px,
+            size_percent   = gradient.size_percent,
+            center_px      = gradient.center_px,
+            center_percent = gradient.center_percent,
+            stops          = transmute([]common.Gradient_Stop)gradient.stops,
+        }
     }
     d.outline_width = c[.Outline_Width].number
     d.outline_offset = c[.Outline_Offset].number
@@ -97,9 +108,9 @@ transform :: proc(n: ^node.BaseNode, c: style.Computed_Style, e: ^style.Engine =
 
 // write the computed style into the node's own style, node.Style must be initialized
 // return what's left for Paint_Proc and the host, like font family, cursor and transform
-apply_node :: proc(n: ^node.BaseNode, c: style.Computed_Style, alpha: f32 = 1, e: ^style.Engine = nil, parent: style.Keyword = .Flex) -> style.Property_Set {
+apply_node :: proc(n: ^node.BaseNode, c: style.Computed_Style, alpha: f32 = 1, e: ^style.Engine = nil, parent: style.Keyword = .Flex, layout_changed: bool = true) -> style.Property_Set {
     assert(n != nil && n.raw != nil && n._internal_style != nil)
-    apply_layout(n.raw, c, e, parent)
+    if layout_changed do apply_layout(n.raw, c, e, parent)
     s := cast(^node.Style)n._internal_style
     b := border(c, alpha)
     s.background = color(c[.Background_Color], alpha)
@@ -129,6 +140,9 @@ apply_node :: proc(n: ^node.BaseNode, c: style.Computed_Style, alpha: f32 = 1, e
     #partial switch c[.White_Space].keyword {
     case .No_Wrap: s.text.white_space = .No_Wrap
     case .Pre: s.text.white_space = .Pre
+    case .Pre_Wrap: s.text.white_space = .Pre_Wrap
+    case .Pre_Line: s.text.white_space = .Pre_Line
+    case .Break_Spaces: s.text.white_space = .Break_Spaces
     case: s.text.white_space = .Normal
     }
     #partial switch c[.Text_Decoration_Line].keyword {
@@ -140,15 +154,24 @@ apply_node :: proc(n: ^node.BaseNode, c: style.Computed_Style, alpha: f32 = 1, e
     s.text.letter_spacing, s.text.letter_spacing_set = c[.Letter_Spacing].number, true
     hidden := c[.Visibility].keyword == .Hidden
     s.pointer_events = .None if hidden || c[.Pointer_Events].keyword == .None else .Auto
-    n.z_index = 0 if c[.Z_Index].kind == .Keyword else i32(c[.Z_Index].number)
+    if c[.Z_Index].kind == .Keyword {
+        n.z_index = 0
+    } else if c[.Z_Index].number >= 2147483648 {
+        n.z_index = max(i32)
+    } else if c[.Z_Index].number <= -2147483648 {
+        n.z_index = min(i32)
+    } else {
+        n.z_index = i32(c[.Z_Index].number)
+    }
     #partial switch c[.User_Select].keyword {
     case .Text: s.select_mode = .Text
     case .None: s.select_mode = .None
     case .All: s.select_mode = .All
     case: s.select_mode = .Auto
     }
+    s.scroll_behavior = .Smooth if c[.Scroll_Behavior].keyword == .Smooth else .Auto
     s->apply_overflow(overflow(c[.Overflow_X].keyword), overflow(c[.Overflow_Y].keyword))
-    if YG.NodeHasMeasureFunc(n.raw) { YG.NodeMarkDirty(n.raw) }
+    if layout_changed && YG.NodeHasMeasureFunc(n.raw) { YG.NodeMarkDirty(n.raw) }
     remaining: style.Property_Set = {.Opacity, .Visibility, .Font_Family, .Cursor}
     for p in style.Property.Translate_X..=style.Property.Transform { remaining += {p} }
     return remaining

@@ -39,6 +39,11 @@ needs_basis :: proc(c: style.Computed_Style) -> bool {
     for v in c { if deferred(v) { return true } }
     return false
 }
+@(private)
+needs_basis_ptr :: proc(c: ^style.Computed_Style) -> bool {
+    for v in c^ { if deferred(v) { return true } }
+    return false
+}
 // turn calc, min and max into px cuz yoga only take px or percent
 @(private)
 flatten :: proc(e: ^style.Engine, c: ^style.Computed_Style, b: Basis) {
@@ -151,6 +156,12 @@ fills_line :: proc(c: style.Computed_Style, parent: style.Keyword) -> bool {
         c[.Margin_Left].kind != .Keyword && c[.Margin_Right].kind != .Keyword && !out_of_flow(c)
 }
 @(private)
+fills_line_ptr :: proc(c: ^style.Computed_Style, parent: style.Keyword) -> bool {
+    return flow_container(parent) && !inline_level(c[.Display].keyword) && c[.Width].kind != .Keyword &&
+        c[.Margin_Left].kind != .Keyword && c[.Margin_Right].kind != .Keyword &&
+        c[.Position].keyword != .Absolute && c[.Position].keyword != .Fixed
+}
+@(private)
 line_fill :: proc(c: style.Computed_Style, parent_width: f32) -> f32 {
     own := style.resolve_percent(c[.Width], parent_width)
     if c[.Box_Sizing].keyword != .Border_Box {
@@ -159,6 +170,70 @@ line_fill :: proc(c: style.Computed_Style, parent_width: f32) -> f32 {
     }
     own += style.resolve_percent(c[.Margin_Left], parent_width) + style.resolve_percent(c[.Margin_Right], parent_width)
     return max(0, parent_width - own)
+}
+
+@(private)
+resolve_inset_px :: proc(v: style.Value, ref: f32, e: ^style.Engine) -> (f32, bool) {
+    if v.kind == .Keyword { return 0, false }
+    if deferred(v) { return style.evaluate(e, v, ref), true }
+    if v.unit == .Percent { return v.number * 0.01 * ref, true }
+    return style.resolve_percent(v, ref), true
+}
+
+@(private)
+record_abs_base :: proc(n: ^node.BaseNode, c: style.Computed_Style, e: ^style.Engine) {
+    n.fast_abs.active = false
+    n.fast_abs.delta = 0
+    if c[.Position].keyword == .Absolute &&
+       c[.Right].kind == .Keyword && c[.Right].keyword == .Auto &&
+       c[.Bottom].kind == .Keyword && c[.Bottom].keyword == .Auto {
+        b := layout_basis(n.raw)
+        if lx, lok := resolve_inset_px(c[.Left], b.width, e); lok {
+            if ty, tok := resolve_inset_px(c[.Top], b.height, e); tok {
+                n.fast_abs.base_pos = {lx, ty}
+                n.fast_abs.has_base = true
+                return
+            }
+        }
+    }
+    n.fast_abs.has_base = false
+}
+
+// Fast path when only top/right/bottom/left insets changed on an already-styled absolute node.
+// When right/bottom are auto and the parent is non-scrolling/non-grid, defer the Yoga write
+// so pure absolute translation frames skip full-tree Yoga recalculation.
+@(private)
+apply_insets :: proc(n: ^node.BaseNode, computed: ^style.Computed_Style, e: ^style.Engine, can_defer: bool) -> Basis {
+    b := layout_basis(n.raw)
+    if can_defer && n.fast_abs.has_base &&
+       computed[.Right].kind == .Keyword && computed[.Right].keyword == .Auto &&
+       computed[.Bottom].kind == .Keyword && computed[.Bottom].keyword == .Auto {
+        if lx, lok := resolve_inset_px(computed[.Left], b.width, e); lok {
+            if ty, tok := resolve_inset_px(computed[.Top], b.height, e); tok {
+                n.fast_abs.pending_pos = {lx, ty}
+                n.fast_abs.delta = {lx - n.fast_abs.base_pos.x, ty - n.fast_abs.base_pos.y}
+                n.fast_abs.active = true
+                node.register_fast_abs(n)
+                if !deferred(computed[.Row_Gap]) && !deferred(computed[.Column_Gap]) { b.own_width, b.own_height = 0, 0 }
+                return b
+            }
+        }
+    }
+    n.fast_abs.active = false
+    n.fast_abs.delta = 0
+    edges := [4]YG.Edge{.Top, .Right, .Bottom, .Left}
+    for which, i in edges {
+        p := style.Property(int(style.Property.Top) + i)
+        inset := computed[p]
+        ref := b.height if i % 2 == 0 else b.width
+        if deferred(inset) {
+            inset = style.length(style.evaluate(e, inset, ref))
+        }
+        edge(n.raw, which, inset, ref, YG.NodeStyleSetPosition, YG.NodeStyleSetPositionPercent, YG.NodeStyleSetPositionAuto)
+    }
+    record_abs_base(n, computed^, e)
+    if !deferred(computed[.Row_Gap]) && !deferred(computed[.Column_Gap]) { b.own_width, b.own_height = 0, 0 }
+    return b
 }
 
 // write the COMPLETE computed style into yoga, parent is the display of the direct parent

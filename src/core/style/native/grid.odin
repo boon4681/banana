@@ -158,7 +158,10 @@ layout_grid :: proc(h: ^Host, b: ^Binding, c: style.Computed_Style) -> (expected
         } else if YG.NodeStyleGetDisplay(child.raw) == .None { continue }
         append(&items, item)
     }
-    if fits && len(items) < len(columns) { resize(&columns, max(1, len(items))) }
+    if fits && len(items) < len(columns) {
+        resize(&columns, max(1, len(items)))
+        explicit_columns = len(columns)
+    }
     for item in items {
         for len(columns) < max(item.column, 0) + item.column_span { append(&columns, track_at(columns[:explicit_columns], c[.Grid_Auto_Columns], h.engine, len(columns))) }
     }
