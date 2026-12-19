@@ -19,6 +19,7 @@ Vertex_Mode :: enum u32 {
     Edge_Texture,
     Shadow,
     Premultiplied,
+    NV12,
 }
 
 Clip_Edge :: struct {
@@ -35,6 +36,14 @@ clip_edges: [MAX_CLIP_EDGES]Clip_Edge
 
 @(thread_local)
 clip_edge_count: int
+
+@(thread_local)
+_last_gpu_ms: f64
+
+// last frame's hardware GPU execution time in milliseconds (populated when BANANA_GPU_SYNC=true)
+last_gpu_ms :: proc() -> f64 {
+    return _last_gpu_ms
+}
 
 // set the clip shapes the next draws get cut by
 // only the innermost MAX_CLIP_EDGES get antialiased edges, the outer ones just clip
@@ -127,6 +136,7 @@ Renderer :: struct #all_or_none {
         scissor:          Maybe(common.Rect),
         blend:            Blend_Mode,
     ),
+    destroy_mesh: proc(mesh: ^Mesh),
 
 	// draw glyph quads straight from quadratic bézier outlines, 3 em space points per curve
 	// curves_version let each backend cache the upload, send the full slice again whenever it bump
@@ -155,6 +165,16 @@ Renderer :: struct #all_or_none {
 
     // draw a glyph mesh with the experimental ROBIN text path
     // data start with per-cell winding records that point to copies of the local quadratic curves
+    draw_robin: proc(
+        target:           Render_Target,
+        vertices:         []Glyph_Vertex,
+        indices:          []u32,
+        transform:        common.Mat3x3,
+        data:             [][2]f32,
+        data_version:     u64,
+        scissor:          Maybe(common.Rect),
+    ),
+
     draw_robin_mesh: proc(
         target:           Render_Target,
         mesh:             ^Glyph_Mesh,
@@ -178,6 +198,7 @@ Renderer :: struct #all_or_none {
         pixel_range:      f32,
         scissor:          Maybe(common.Rect),
     ),
+    destroy_glyph_mesh: proc(mesh: ^Glyph_Mesh),
 
     create_texture:     proc(data: []u8, width: int, height: int, format: Pixel_Format) -> Texture,
     destroy_texture:    proc(handle: Texture),
@@ -196,12 +217,14 @@ Renderer :: struct #all_or_none {
     swapchain_size: proc() -> (int, int),
 
 	// read a target back as RGBA8 with top-left origin, the screen give the last presented frame
-    read_pixels: proc(target: Render_Target, allocator: runtime.Allocator) -> (data: []u8, width, height: int),
+    read_pixels:      proc(target: Render_Target, allocator: runtime.Allocator) -> (data: []u8, width, height: int),
+	// read a sub-rectangle of a target back as RGBA8 with top-left origin into dst (len >= rect.w * rect.h * 4)
+    read_pixels_rect: proc(target: Render_Target, rect: common.Rect, dst: []u8) -> bool,
 
     stencil_clear:     proc(),
     stencil_push_clip: proc(),
     stencil_use_clip:  proc(),
-    stencil_pop_clip:  proc(),
+    stencil_pop_clip:  proc(bounds: Maybe(common.Rect) = nil),
 
     // start drawing into a layer, pass the returned token to layer_end
     // each target has its own stencil but the clip depth is one counter, so the token save and restore it
@@ -216,6 +239,9 @@ Renderer :: struct #all_or_none {
         scissor:  Maybe(common.Rect),
         blend:    Blend_Mode,
     ),
+
+    supports_format:  proc(format: Pixel_Format) -> bool,
+    bind_aux_texture: proc(texture: Texture),
 }
 
 CONFIG_RENDERER_NAME :: #config(banana_RENDER_BACKEND, "")

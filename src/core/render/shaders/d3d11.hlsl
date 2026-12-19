@@ -23,8 +23,9 @@ cbuffer Params : register(b0) {
 
 Texture2D            u_tex      : register(t0);
 Buffer<float2>       u_curves   : register(t1);
-Texture2D<float2>    u_robin    : register(t2);
+Buffer<float2>       u_robin    : register(t2);
 Texture2DMS<float4>  u_ms       : register(t3);
+Texture2D            u_aux      : register(t4);
 SamplerState         u_sampler  : register(s0);
 
 struct Quad_In {
@@ -47,6 +48,10 @@ struct V2P {
     float4 color : COLOR;
     nointerpolation uint2 extra : EXTRA;
 };
+
+float3 srgb_to_linear(float3 c) {
+    return lerp(c / 12.92, pow((c + 0.055) / 1.055, 2.4), step(0.04045, c));
+}
 
 float4 to_clip(float2 p) {
     float2 pos = u_transform[0].xy * p.x + u_transform[1].xy * p.y + u_transform[2].xy;
@@ -72,30 +77,40 @@ V2P vs_glyph(Glyph_In i) {
     return o;
 }
 
+V2P vs_robin(Glyph_In i) {
+    V2P o;
+    o.pos = to_clip(i.pos);
+    o.uv = i.uv;
+    o.color = float4(srgb_to_linear(i.color.rgb), i.color.a);
+    float luma = dot(i.color.rgb, float3(0.2126, 0.7152, 0.0722));
+    o.extra = uint2(i.curves.x, asuint(luma));
+    return o;
+}
+
 float clip_coverage(float2 frag) {
     float a = 1.0;
     for (int i = 0; i < 4; i++) {
         if (i >= u_clip_count) break;
         float2 q = u_clip[i * 3].xy * frag.x + u_clip[i * 3 + 1].xy * frag.y + u_clip[i * 3 + 2].xy;
-        float2 half_size = u_clip_size[i].xy * 0.5;
-        float2 c = q - half_size;
+        float2 sz = u_clip_size[i].xy;
         float4 rx = u_clip_radius[i];
         float4 ry = u_clip_radius_y[i];
-        float2 r = c.x < 0.0 ? (c.y < 0.0 ? float2(rx.x, ry.x) : float2(rx.w, ry.w)) : (c.y < 0.0 ? float2(rx.y, ry.y) : float2(rx.z, ry.z));
-        float2 d = abs(c) - half_size + r;
-        float sd = max(d.x - r.x, d.y - r.y);
-        if (d.x > 0.0 && d.y > 0.0 && r.x > 0.0 && r.y > 0.0) {
-            float2 n = d / r;
-            float k = length(n);
-            sd = (k - 1.0) * k / max(length(n / r), 1e-6);
+        float sd = max(max(-q.x, q.x - sz.x), max(-q.y, q.y - sz.y));
+        if (any(rx > 0.0)) {
+            float4 dx = float4(rx.x - q.x, q.x - (sz.x - rx.y), q.x - (sz.x - rx.z), rx.w - q.x);
+            float4 dy = float4(ry.x - q.y, ry.y - q.y, q.y - (sz.y - ry.z), q.y - (sz.y - ry.w));
+            float4 hit = step(0.0, dx) * step(0.0, dy) * step(1e-6, rx) * step(1e-6, ry);
+            float2 cd = float2(dot(dx, hit), dot(dy, hit));
+            float2 cr = float2(dot(rx, hit), dot(ry, hit));
+            if (cr.x > 0.0) {
+                float2 n = cd / cr;
+                float k = length(n);
+                sd = max(sd, (k - 1.0) * k / max(length(n / cr), 1e-6));
+            }
         }
         a *= saturate(0.5 - sd);
     }
     return a;
-}
-
-float3 srgb_to_linear(float3 c) {
-    return lerp(c / 12.92, pow((c + 0.055) / 1.055, 2.4), step(0.04045, c));
 }
 
 float3 linear_to_srgb(float3 c) {
@@ -110,6 +125,21 @@ float median3(float r, float g, float b) {
 float edge_coverage(float2 uv) {
     float2 e = min(uv, 1.0 - uv) / max(fwidth(uv), 1e-6) + 0.5;
     return saturate(e.x) * saturate(e.y);
+}
+
+float3 yuv_to_rgb(float y, float2 uv, uint matrix_code) {
+    uv -= 0.5;
+    if (matrix_code < 2) {
+        y = (y - 16.0 / 255.0) * (255.0 / 219.0);
+        uv *= 255.0 / 224.0;
+    }
+    float3 rgb;
+    if (matrix_code == 0 || matrix_code == 2) {
+        rgb = float3(y + 1.402 * uv.y, y - 0.344136 * uv.x - 0.714136 * uv.y, y + 1.772 * uv.x);
+    } else {
+        rgb = float3(y + 1.5748 * uv.y, y - 0.187324 * uv.x - 0.468124 * uv.y, y + 1.8556 * uv.x);
+    }
+    return saturate(rgb);
 }
 
 float4 ps_quad(V2P i) : SV_Target {
@@ -151,6 +181,8 @@ float4 ps_quad(V2P i) : SV_Target {
         c.a *= 1.0 - smoothstep(inner, 1.0, length(i.uv));
     } else if (mode == 7) {
         c.rgb = c.a > 0.0 ? c.rgb / c.a : float3(0.0, 0.0, 0.0);
+    } else if (mode == 8) {
+        c.rgb *= yuv_to_rgb(u_tex.Sample(u_sampler, i.uv).r, u_aux.Sample(u_sampler, i.uv).rg, i.extra.y);
     }
     if (u_clip_count > 0) c.a *= clip_coverage(i.pos.xy);
     c.rgb = srgb_to_linear(c.rgb);
@@ -232,10 +264,6 @@ float4 ps_glyph(V2P i) : SV_Target {
 }
 
 // port of jamesthomasgriffin/robin
-float2 data_point(int i) {
-    return u_robin.Load(int3(i % u_robin_width, i / u_robin_width, 0));
-}
-
 float step_below(float edge, float x) { return x < edge ? 1.0 : 0.0; }
 float closest(float a, float b) { return abs(a) < abs(b) ? a : b; }
 
@@ -258,63 +286,69 @@ bool solve_quadratic(float a, float b, float c, out float2 roots, out bool doubl
     return true;
 }
 
-float3 curve_crossing(float2 p1, float2 p2, float2 p3, float line_y, float2 q) {
+void accumulate_curve(int base, float line_y, float2 q, inout float winding, inout float prox_x, inout float prox_y) {
+    float2 p1 = u_robin.Load(base);
+    float2 p2 = u_robin.Load(base + 1);
+    float2 p3 = u_robin.Load(base + 2);
+    winding += step_below(q.x, p1.x) * step_below(line_y, p1.y) - step_below(q.x, p3.x) * step_below(line_y, p3.y);
+    uint v_code = eligibility(p1.x, p2.x, p3.x, q.x);
+    uint h_code = eligibility(p1.y, p2.y, p3.y, q.y);
+    if ((v_code | h_code) == 0u) return;
+
     float2 a = p1 - 2.0 * p2 + p3;
     float2 b = 2.0 * (p2 - p1);
-    float2 c = p1;
-    float change = step_below(q.x, p1.x) * step_below(line_y, p1.y) - step_below(q.x, p3.x) * step_below(line_y, p3.y);
-    float prox_x = 3.4e38;
-    float prox_y = 3.4e38;
-    uint v_code = eligibility(p1.x, p2.x, p3.x, q.x);
     if (v_code != 0u) {
         float2 roots; bool dbl;
-        if (solve_quadratic(a.x, b.x, c.x - q.x, roots, dbl)) {
-            float2 y = (a.y * roots + b.y) * roots + c.y;
+        if (solve_quadratic(a.x, b.x, p1.x - q.x, roots, dbl)) {
             if ((v_code & 1u) != 0u) {
-                change += step_below(q.y, y.x);
-                if (!dbl) prox_y = closest(prox_y, q.y - y.x);
+                float yx = (a.y * roots.x + b.y) * roots.x + p1.y;
+                winding += step_below(q.y, yx);
+                if (!dbl) prox_y = closest(prox_y, q.y - yx);
             }
             if (v_code > 1u) {
-                change -= step_below(q.y, y.y);
-                if (!dbl) prox_y = closest(prox_y, y.y - q.y);
+                float yy = (a.y * roots.y + b.y) * roots.y + p1.y;
+                winding -= step_below(q.y, yy);
+                if (!dbl) prox_y = closest(prox_y, yy - q.y);
             }
         }
     }
-    uint h_code = eligibility(p1.y, p2.y, p3.y, q.y);
     if (h_code != 0u) {
         float2 roots; bool dbl;
-        if (solve_quadratic(a.y, b.y, c.y - q.y, roots, dbl) && !dbl) {
-            float2 x = (a.x * roots + b.x) * roots + c.x;
-            if ((h_code & 1u) != 0u) prox_x = closest(prox_x, q.x - x.x);
-            if (h_code > 1u)         prox_x = closest(prox_x, x.y - q.x);
+        if (solve_quadratic(a.y, b.y, p1.y - q.y, roots, dbl) && !dbl) {
+            if ((h_code & 1u) != 0u) {
+                float xx = (a.x * roots.x + b.x) * roots.x + p1.x;
+                prox_x = closest(prox_x, q.x - xx);
+            }
+            if (h_code > 1u) {
+                float xy = (a.x * roots.y + b.x) * roots.y + p1.x;
+                prox_x = closest(prox_x, xy - q.x);
+            }
         }
     }
-    return float3(change, prox_x, prox_y);
 }
 
-float text_coverage(float a, float3 rgb) {
-    float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+float text_coverage_luma(float a, float luma) {
     return lerp(1.0 - pow(1.0 - a, 1.8), pow(a, 1.8), luma);
 }
 
 float4 ps_robin(V2P i) : SV_Target {
+    float2 pixels_per_unit = 1.2 / fwidth(i.uv);
     int2 cell = int2(floor(clamp(i.uv, 0.0, 15.999)));
     int cell_index = int(i.extra.x) + cell.y * 16 + cell.x;
-    float2 record = data_point(cell_index);
+    float2 record = u_robin.Load(cell_index);
     uint encoded = uint(round(record.x));
     float winding = float(int((encoded >> 8) & 255u) - 128);
     int count = int(encoded & 255u);
-    int start = int(round(record.y));
-    float line_y = float(cell.y);
-    float2 pixels_per_unit = 1.2 / fwidth(i.uv);
     float prox_x = 3.4e38;
     float prox_y = 3.4e38;
+    int p = int(round(record.y));
+    float line_y = float(cell.y);
+    float2 pair = 0.0;
+    [loop]
     for (int k = 0; k < count; k++) {
-        int base = start + k * 3;
-        float3 cnb = curve_crossing(data_point(base), data_point(base + 1), data_point(base + 2), line_y, i.uv);
-        winding += cnb.x;
-        prox_x = closest(prox_x, cnb.y);
-        prox_y = closest(prox_y, cnb.z);
+        if ((k & 1) == 0) pair = u_robin.Load(p++);
+        int base = int(round((k & 1) == 0 ? pair.x : pair.y));
+        accumulate_curve(base, line_y, i.uv, winding, prox_x, prox_y);
     }
     float proximity = closest(prox_x * pixels_per_unit.x, -prox_y * pixels_per_unit.y);
     float alpha;
@@ -322,7 +356,10 @@ float4 ps_robin(V2P i) : SV_Target {
     else if (winding == 1.0)  alpha = (proximity > 0.0) ? 1.0 : min(0.5 - proximity, 1.0);
     else if (winding == -1.0) alpha = (proximity < 0.0) ? 1.0 : min(0.5 + proximity, 1.0);
     else                      alpha = 1.0;
-    return float4(srgb_to_linear(i.color.rgb), i.color.a * text_coverage(alpha, i.color.rgb) * clip_coverage(i.pos.xy));
+    if (alpha <= 0.0) discard;
+    float cov = alpha >= 1.0 ? 1.0 : text_coverage_luma(alpha, asfloat(i.extra.y));
+    float ca = u_clip_count > 0 ? clip_coverage(i.pos.xy) : 1.0;
+    return float4(i.color.rgb, i.color.a * cov * ca);
 }
 
 float4 ps_msdf(V2P i) : SV_Target {

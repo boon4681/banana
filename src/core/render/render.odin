@@ -41,7 +41,7 @@ Render_Target :: struct {
 // handle to a backend texture, 0 is invalid
 Texture               :: distinct u32
 
-Pixel_Format          :: enum { RGBA8, BGRA8, R8, A8 }
+Pixel_Format          :: enum { RGBA8, BGRA8, R8, A8, RG8 }
 Blend_Mode            :: enum { Opaque, Alpha, Additive, Premultiplied }
 Texture_Filter        :: enum { Nearest, Linear }
 
@@ -52,6 +52,7 @@ pixel_size :: proc(format: Pixel_Format) -> int {
     switch format {
     case .RGBA8, .BGRA8: return 4
     case .R8, .A8:       return 1
+    case .RG8:           return 2
     }
     return 0
 }

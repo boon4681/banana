@@ -19,17 +19,20 @@ float clip_coverage() {
     for (int i = 0; i < 4; i++) {
         if (i >= u_clip_count) break;
         vec2 q = (u_clip[i] * vec3(gl_FragCoord.xy, 1.0)).xy;
-        vec2 half_size = u_clip_size[i] * 0.5;
-        vec2 c = q - half_size;
+        vec2 sz = u_clip_size[i];
         vec4 rx = u_clip_radius[i];
         vec4 ry = u_clip_radius_y[i];
-        vec2 r = c.x < 0.0 ? (c.y < 0.0 ? vec2(rx.x, ry.x) : vec2(rx.w, ry.w)) : (c.y < 0.0 ? vec2(rx.y, ry.y) : vec2(rx.z, ry.z));
-        vec2 d = abs(c) - half_size + r;
-        float sd = max(d.x - r.x, d.y - r.y);
-        if (d.x > 0.0 && d.y > 0.0 && r.x > 0.0 && r.y > 0.0) {
-            vec2 n = d / r;
+        float sd = max(max(-q.x, q.x - sz.x), max(-q.y, q.y - sz.y));
+        vec2 cd = vec2(0.0);
+        vec2 cr = vec2(0.0);
+        if (q.x < rx.x && q.y < ry.x) { cd = vec2(rx.x - q.x, ry.x - q.y); cr = vec2(rx.x, ry.x); }
+        else if (q.x > sz.x - rx.y && q.y < ry.y) { cd = vec2(q.x - (sz.x - rx.y), ry.y - q.y); cr = vec2(rx.y, ry.y); }
+        else if (q.x > sz.x - rx.z && q.y > sz.y - ry.z) { cd = vec2(q.x - (sz.x - rx.z), q.y - (sz.y - ry.z)); cr = vec2(rx.z, ry.z); }
+        else if (q.x < rx.w && q.y > sz.y - ry.w) { cd = vec2(rx.w - q.x, q.y - (sz.y - ry.w)); cr = vec2(rx.w, ry.w); }
+        if (cr.x > 0.0 && cr.y > 0.0) {
+            vec2 n = cd / cr;
             float k = length(n);
-            sd = (k - 1.0) * k / max(length(n / r), 1e-6);
+            sd = max(sd, (k - 1.0) * k / max(length(n / cr), 1e-6));
         }
         a *= clamp(0.5 - sd, 0.0, 1.0);
     }

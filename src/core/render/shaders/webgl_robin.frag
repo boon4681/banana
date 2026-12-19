@@ -39,35 +39,41 @@ bool solve_quadratic(float a, float b, float c, out vec2 roots, out bool double_
 // get the signed crossing count of the L-path in .x
 // and in .yz the signed pixel distance of q to the curve along each axis, used for AA
 vec3 curve_crossing(vec2 p1, vec2 p2, vec2 p3, float line_y, vec2 q) {
-    vec2 a = p1 - 2.0 * p2 + p3;
-    vec2 b = 2.0 * (p2 - p1);
-    vec2 c = p1;
     float change = step_below(q.x, p1.x) * step_below(line_y, p1.y)
                  - step_below(q.x, p3.x) * step_below(line_y, p3.y);
+    uint v_code = eligibility(p1.x, p2.x, p3.x, q.x);
+    uint h_code = eligibility(p1.y, p2.y, p3.y, q.y);
+    if ((v_code | h_code) == 0u) return vec3(change, 3.4e38, 3.4e38);
+    vec2 a = p1 - 2.0 * p2 + p3;
+    vec2 b = 2.0 * (p2 - p1);
     float prox_x = 3.4e38;
     float prox_y = 3.4e38;
-    uint v_code = eligibility(p1.x, p2.x, p3.x, q.x);
     if (v_code != 0u) {
         vec2 roots; bool dbl;
-        if (solve_quadratic(a.x, b.x, c.x - q.x, roots, dbl)) {
-            vec2 y = (a.y * roots + b.y) * roots + c.y;
+        if (solve_quadratic(a.x, b.x, p1.x - q.x, roots, dbl)) {
             if ((v_code & 1u) != 0u) {
-                change += step_below(q.y, y.x);
-                if (!dbl) prox_y = closest(prox_y, q.y - y.x);
+                float yx = (a.y * roots.x + b.y) * roots.x + p1.y;
+                change += step_below(q.y, yx);
+                if (!dbl) prox_y = closest(prox_y, q.y - yx);
             }
             if (v_code > 1u) {
-                change -= step_below(q.y, y.y);
-                if (!dbl) prox_y = closest(prox_y, y.y - q.y);
+                float yy = (a.y * roots.y + b.y) * roots.y + p1.y;
+                change -= step_below(q.y, yy);
+                if (!dbl) prox_y = closest(prox_y, yy - q.y);
             }
         }
     }
-    uint h_code = eligibility(p1.y, p2.y, p3.y, q.y);
     if (h_code != 0u) {
         vec2 roots; bool dbl;
-        if (solve_quadratic(a.y, b.y, c.y - q.y, roots, dbl) && !dbl) {
-            vec2 x = (a.x * roots + b.x) * roots + c.x;
-            if ((h_code & 1u) != 0u) prox_x = closest(prox_x, q.x - x.x);
-            if (h_code > 1u)         prox_x = closest(prox_x, x.y - q.x);
+        if (solve_quadratic(a.y, b.y, p1.y - q.y, roots, dbl) && !dbl) {
+            if ((h_code & 1u) != 0u) {
+                float xx = (a.x * roots.x + b.x) * roots.x + p1.x;
+                prox_x = closest(prox_x, q.x - xx);
+            }
+            if (h_code > 1u) {
+                float xy = (a.x * roots.y + b.x) * roots.y + p1.x;
+                prox_x = closest(prox_x, xy - q.x);
+            }
         }
     }
     return vec3(change, prox_x, prox_y);
@@ -83,17 +89,20 @@ float clip_coverage() {
     for (int i = 0; i < 4; i++) {
         if (i >= u_clip_count) break;
         vec2 q = (u_clip[i] * vec3(gl_FragCoord.xy, 1.0)).xy;
-        vec2 half_size = u_clip_size[i] * 0.5;
-        vec2 c = q - half_size;
+        vec2 sz = u_clip_size[i];
         vec4 rx = u_clip_radius[i];
         vec4 ry = u_clip_radius_y[i];
-        vec2 r = c.x < 0.0 ? (c.y < 0.0 ? vec2(rx.x, ry.x) : vec2(rx.w, ry.w)) : (c.y < 0.0 ? vec2(rx.y, ry.y) : vec2(rx.z, ry.z));
-        vec2 d = abs(c) - half_size + r;
-        float sd = max(d.x - r.x, d.y - r.y);
-        if (d.x > 0.0 && d.y > 0.0 && r.x > 0.0 && r.y > 0.0) {
-            vec2 n = d / r;
+        float sd = max(max(-q.x, q.x - sz.x), max(-q.y, q.y - sz.y));
+        vec2 cd = vec2(0.0);
+        vec2 cr = vec2(0.0);
+        if (q.x < rx.x && q.y < ry.x) { cd = vec2(rx.x - q.x, ry.x - q.y); cr = vec2(rx.x, ry.x); }
+        else if (q.x > sz.x - rx.y && q.y < ry.y) { cd = vec2(q.x - (sz.x - rx.y), ry.y - q.y); cr = vec2(rx.y, ry.y); }
+        else if (q.x > sz.x - rx.z && q.y > sz.y - ry.z) { cd = vec2(q.x - (sz.x - rx.z), q.y - (sz.y - ry.z)); cr = vec2(rx.z, ry.z); }
+        else if (q.x < rx.w && q.y > sz.y - ry.w) { cd = vec2(rx.w - q.x, q.y - (sz.y - ry.w)); cr = vec2(rx.w, ry.w); }
+        if (cr.x > 0.0 && cr.y > 0.0) {
+            vec2 n = cd / cr;
             float k = length(n);
-            sd = (k - 1.0) * k / max(length(n / r), 1e-6);
+            sd = max(sd, (k - 1.0) * k / max(length(n / cr), 1e-6));
         }
         a *= clamp(0.5 - sd, 0.0, 1.0);
     }
@@ -111,19 +120,21 @@ float text_coverage(float a, vec3 rgb) {
 }
 
 void main() {
+    vec2 pixels_per_unit = 1.2 / fwidth(v_uv);
     ivec2 cell = ivec2(floor(clamp(v_uv, vec2(0.0), vec2(15.999))));
     int cell_index = int(v_robin.x) + cell.y * 16 + cell.x;
     vec2 record = data_point(cell_index);
     uint encoded = uint(round(record.x));
     float winding = float(int((encoded >> 8) & 255u) - 128);
     int count = int(encoded & 255u);
-    int start = int(round(record.y));
+    int p = int(round(record.y));
     float line_y = float(cell.y);
-    vec2 pixels_per_unit = 1.2 / fwidth(v_uv);
     float prox_x = 3.4e38;
     float prox_y = 3.4e38;
+    vec2 pair = vec2(0.0);
     for (int i = 0; i < count; i++) {
-        int base = start + i * 3;
+        if ((i & 1) == 0) pair = data_point(p++);
+        int base = int(round((i & 1) == 0 ? pair.x : pair.y));
         vec3 cnb = curve_crossing(
             data_point(base), data_point(base + 1), data_point(base + 2),
             line_y, v_uv);
@@ -137,5 +148,8 @@ void main() {
     else if (winding == 1.0)  alpha = (proximity > 0.0) ? 1.0 : min(0.5 - proximity, 1.0);
     else if (winding == -1.0) alpha = (proximity < 0.0) ? 1.0 : min(0.5 + proximity, 1.0);
     else                      alpha = 1.0;
-    frag = vec4(srgb_to_linear(v_color.rgb), v_color.a * text_coverage(alpha, v_color.rgb) * clip_coverage());
+    if (alpha <= 0.0) discard;
+    float cov = alpha >= 1.0 ? 1.0 : text_coverage(alpha, v_color.rgb);
+    float ca = u_clip_count > 0 ? clip_coverage() : 1.0;
+    frag = vec4(srgb_to_linear(v_color.rgb), v_color.a * cov * ca);
 }

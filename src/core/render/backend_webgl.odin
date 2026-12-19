@@ -51,7 +51,9 @@ WebGL_State :: struct {
     robin_tex:        gl.Texture,
     robin_atlas_width,
     robin_atlas_height: int,
-    robin_data_version: u64,
+    robin_data_version:   u64,
+    robin_stream_mesh:    Glyph_Mesh,
+    robin_stream_version: u64,
     max_texture_size:   int,
     vao:                gl.VertexArrayObject,
     vbo:                gl.Buffer,
@@ -59,7 +61,8 @@ WebGL_State :: struct {
     textures:           [dynamic]Web_Texture,
     meshes:             [dynamic]Web_Mesh,
     glyph_meshes:       [dynamic]Web_Mesh,
-    robin_meshes:       [dynamic]Web_Mesh,
+    free_meshes:        [dynamic]u32,
+    free_glyph_meshes:  [dynamic]u32,
     targets:            [dynamic]Web_Target,
     width:              int,
     height:             int,
@@ -163,7 +166,8 @@ _init :: proc(
     _state.textures = make([dynamic]Web_Texture, 0, allocator)
     _state.meshes = make([dynamic]Web_Mesh, 0, allocator)
     _state.glyph_meshes = make([dynamic]Web_Mesh, 0, allocator)
-    _state.robin_meshes = make([dynamic]Web_Mesh, 0, allocator)
+    _state.free_meshes = make([dynamic]u32, 0, allocator)
+    _state.free_glyph_meshes = make([dynamic]u32, 0, allocator)
     _state.targets = make([dynamic]Web_Target, 0, allocator)
 
     assert(glue.make_context(glue.state, options), "unable to create WebGL2 context")
@@ -241,7 +245,6 @@ _shutdown :: proc() {
 
     for mesh in _state.meshes do _delete_mesh(mesh)
     for mesh in _state.glyph_meshes do _delete_mesh(mesh)
-    for mesh in _state.robin_meshes do _delete_mesh(mesh)
     if _state.robin_tex != 0 do gl.DeleteTexture(_state.robin_tex)
     for texture in _state.textures {
         if texture.id != 0 do gl.DeleteTexture(texture.id)
@@ -263,7 +266,8 @@ _shutdown :: proc() {
     delete(_state.textures)
     delete(_state.meshes)
     delete(_state.glyph_meshes)
-    delete(_state.robin_meshes)
+    delete(_state.free_meshes)
+    delete(_state.free_glyph_meshes)
     delete(_state.targets)
 }
 
@@ -472,10 +476,11 @@ _draw :: proc(
 // get the backend storage of a mesh, made on first use
 @(private="file")
 _resolve_mesh :: proc(
-    idx:    ^u32,
-    meshes: ^[dynamic]Web_Mesh,
-    stride: int,
-    layout: proc(stride: int) = _vertex_layout,
+    idx:       ^u32,
+    meshes:    ^[dynamic]Web_Mesh,
+    free_list: ^[dynamic]u32,
+    stride:    int,
+    layout:    proc(stride: int) = _vertex_layout,
 ) -> ^Web_Mesh {
     if idx^ == 0 {
         mesh := Web_Mesh{
@@ -488,8 +493,14 @@ _resolve_mesh :: proc(
         gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.ibo)
         layout(stride)
 
-        append(meshes, mesh)
-        idx^ = u32(len(meshes))
+        if len(free_list) > 0 {
+            slot := pop(free_list)
+            meshes[int(slot) - 1] = mesh
+            idx^ = slot
+        } else {
+            append(meshes, mesh)
+            idx^ = u32(len(meshes))
+        }
     }
 
     i := int(idx^) - 1
@@ -499,6 +510,8 @@ _resolve_mesh :: proc(
 
 @(private="file")
 _upload_mesh :: proc(mesh: ^Web_Mesh, vertices: rawptr, vertices_size: int, indices: []u32) {
+    start := common.profile_begin(.Mesh_Upload)
+    defer common.profile_end(.Mesh_Upload, start)
     gl.BindVertexArray(mesh.vao)
     gl.BindBuffer(gl.ARRAY_BUFFER, mesh.vbo)
     gl.BufferData(gl.ARRAY_BUFFER, vertices_size, vertices, gl.STATIC_DRAW)
@@ -521,7 +534,7 @@ _draw_mesh :: proc(
 ) {
     if mesh == nil do return
 
-    m := _resolve_mesh(&mesh.idx, &_state.meshes, size_of(Vertex), _quad_vertex_layout)
+    m := _resolve_mesh(&mesh.idx, &_state.meshes, &_state.free_meshes, size_of(Vertex), _quad_vertex_layout)
     if m == nil do return
 
     if mesh.version != version {
@@ -564,6 +577,22 @@ _draw_glyph_mesh :: proc(
 }
 
 @(private="file")
+_draw_robin :: proc(
+    target:       Render_Target,
+    vertices:     []Glyph_Vertex,
+    indices:      []u32,
+    transform:    common.Mat3x3,
+    data:         [][2]f32,
+    data_version: u64,
+    scissor:      Maybe(common.Rect),
+) {
+    when !WEB_ROBIN_ENABLED do return
+    if len(vertices) == 0 || len(indices) == 0 do return
+    _state.robin_stream_version += 1
+    _draw_robin_mesh(target, &_state.robin_stream_mesh, vertices, indices, _state.robin_stream_version, transform, data, data_version, scissor)
+}
+
+@(private="file")
 _draw_robin_mesh :: proc(
     target:           Render_Target,
     mesh:             ^Glyph_Mesh,
@@ -578,7 +607,7 @@ _draw_robin_mesh :: proc(
     when !WEB_ROBIN_ENABLED do return
     if mesh == nil do return
 
-    m := _resolve_mesh(&mesh.idx, &_state.robin_meshes, size_of(Glyph_Vertex), _robin_vertex_layout)
+    m := _resolve_mesh(&mesh.idx, &_state.glyph_meshes, &_state.free_glyph_meshes, size_of(Glyph_Vertex), _robin_vertex_layout)
     if m == nil do return
 
     if mesh.version != geometry_version {
@@ -598,6 +627,8 @@ _draw_robin_mesh :: proc(
         for atlas_height < required_rows do atlas_height *= 2
         if atlas_height > _max_texture_size() do return
 
+        upload_start := common.profile_begin(.Texture_Upload)
+        defer common.profile_end(.Texture_Upload, upload_start)
         gl.BindTexture(gl.TEXTURE_2D, _state.robin_tex)
         if _state.robin_atlas_width != WEB_ROBIN_ATLAS_WIDTH ||
            _state.robin_atlas_height != atlas_height {
@@ -655,7 +686,7 @@ _draw_msdf :: proc(
     atlas_id, atlas_ok := _texture_id(atlas)
     if !atlas_ok do return
 
-    m := _resolve_mesh(&mesh.idx, &_state.glyph_meshes, size_of(Glyph_Vertex))
+    m := _resolve_mesh(&mesh.idx, &_state.glyph_meshes, &_state.free_glyph_meshes, size_of(Glyph_Vertex))
     if m == nil do return
 
     if mesh.version != version {
@@ -682,10 +713,37 @@ _draw_msdf :: proc(
 }
 
 @(private="file")
+_convert_pixels :: proc(data: []u8, format: Pixel_Format) -> []u8 {
+    if len(data) == 0 do return nil
+    #partial switch format {
+    case .A8:
+        out := make([]u8, len(data) * 4, context.temp_allocator)
+        for a, i in data {
+            out[i * 4 + 0] = 255
+            out[i * 4 + 1] = 255
+            out[i * 4 + 2] = 255
+            out[i * 4 + 3] = a
+        }
+        return out
+    case .BGRA8:
+        out := make([]u8, len(data), context.temp_allocator)
+        for i := 0; i + 3 < len(data); i += 4 {
+            out[i + 0] = data[i + 2]
+            out[i + 1] = data[i + 1]
+            out[i + 2] = data[i + 0]
+            out[i + 3] = data[i + 3]
+        }
+        return out
+    }
+    return data
+}
+
+@(private="file")
 _format :: proc(format: Pixel_Format) -> (layout: gl.Enum, channels: int) {
     switch format {
-    case .RGBA8, .BGRA8: return gl.RGBA, 4
-    case .R8, .A8:       return gl.RED, 1
+    case .RGBA8, .BGRA8, .A8: return gl.RGBA, 4
+    case .R8:                 return gl.RED, 1
+    case .RG8:                return gl.RG, 2
     }
     return gl.RGBA, 4
 }
@@ -700,8 +758,17 @@ _texture_id :: proc(handle: Texture) -> (id: gl.Texture, ok: bool) {
     return id, id != 0
 }
 
+webgl_bind_texture :: proc(handle: Texture) -> bool {
+    id := _texture_id(handle) or_return
+    gl.ActiveTexture(gl.TEXTURE0)
+    gl.BindTexture(gl.TEXTURE_2D, id)
+    return true
+}
+
 @(private="file")
 _create_texture :: proc(data: []u8, width, height: int, format: Pixel_Format) -> Texture {
+    start := common.profile_begin(.Texture_Upload)
+    defer common.profile_end(.Texture_Upload, start)
     id := gl.CreateTexture()
     gl.BindTexture(gl.TEXTURE_2D, id)
     gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, i32(gl.LINEAR))
@@ -710,8 +777,11 @@ _create_texture :: proc(data: []u8, width, height: int, format: Pixel_Format) ->
     gl.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, i32(gl.CLAMP_TO_EDGE))
 
     layout, _ := _format(format)
-    pixels := len(data) > 0 ? raw_data(data) : nil
-    gl.TexImage2D(gl.TEXTURE_2D, 0, layout, i32(width), i32(height), 0, layout, gl.UNSIGNED_BYTE, len(data), pixels)
+    internal := gl.R8 if layout == gl.RED else gl.RGBA8
+    gl.PixelStorei(gl.UNPACK_ALIGNMENT, 1)
+    upload := _convert_pixels(data, format)
+    pixels := len(upload) > 0 ? raw_data(upload) : nil
+    gl.TexImage2D(gl.TEXTURE_2D, 0, internal, i32(width), i32(height), 0, layout, gl.UNSIGNED_BYTE, len(upload), pixels)
 
     append(&_state.textures, Web_Texture{id = id, format = format, width = width, height = height})
     return Texture(len(_state.textures))
@@ -737,11 +807,17 @@ _update_texture :: proc(handle: Texture, data: []u8, rect: common.Rect) -> bool 
     if x + width > texture.width || y + height > texture.height do return false
 
     layout, channels := _format(texture.format)
+    src_channels := 1 if (texture.format == .R8 || texture.format == .A8) else 4
+    src_size := width * height * src_channels
+    if len(data) < src_size do return false
+    upload := _convert_pixels(data[:src_size], texture.format)
     size := width * height * channels
-    if len(data) < size do return false
 
+    start := common.profile_begin(.Texture_Upload)
+    defer common.profile_end(.Texture_Upload, start)
     gl.BindTexture(gl.TEXTURE_2D, id)
-    gl.TexSubImage2D(gl.TEXTURE_2D, 0, i32(x), i32(y), i32(width), i32(height), layout, gl.UNSIGNED_BYTE, size, raw_data(data))
+    gl.PixelStorei(gl.UNPACK_ALIGNMENT, 1)
+    gl.TexSubImage2D(gl.TEXTURE_2D, 0, i32(x), i32(y), i32(width), i32(height), layout, gl.UNSIGNED_BYTE, size, raw_data(upload))
     return true
 }
 
@@ -849,6 +925,31 @@ _read :: proc(target: Render_Target, allocator: runtime.Allocator) -> ([]u8, int
 }
 
 @(private="file")
+_read_rect :: proc(target: Render_Target, rect: common.Rect, dst: []u8) -> bool {
+    rx, ry := int(rect.x), int(rect.y)
+    rw, rh := int(rect.w), int(rect.h)
+    if rw <= 0 || rh <= 0 || len(dst) < rw * rh * 4 do return false
+
+    w, h := _bind_target(target)
+    if rx < 0 || ry < 0 || rx + rw > w || ry + rh > h do return false
+    if target == INVALID_RENDER_TARGET do gl.BindFramebuffer(gl.FRAMEBUFFER, 0)
+
+    gl_y := h - (ry + rh)
+    gl.ReadnPixels(i32(rx), i32(gl_y), i32(rw), i32(rh), gl.RGBA, gl.UNSIGNED_BYTE, rw * rh * 4, raw_data(dst))
+
+    row := rw * 4
+    tmp := make([]u8, row, context.temp_allocator)
+    for y in 0 ..< rh / 2 {
+        top := dst[y * row:][:row]
+        bot := dst[(rh - 1 - y) * row:][:row]
+        copy(tmp, top)
+        copy(top, bot)
+        copy(bot, tmp)
+    }
+    return true
+}
+
+@(private="file")
 _stencil_clear :: proc() {
     // the frame's clear may have left a scissor on, and the stencil must be cleared whole
     gl.Disable(gl.SCISSOR_TEST)
@@ -860,53 +961,58 @@ _stencil_clear :: proc() {
 }
 
 @(private="file")
-_stencil_push :: proc() {
-    _state.stencil_depth += 1
-    bit := u32(1) << u32(_state.stencil_depth)
-    gl.ColorMask(false, false, false, false)
-    gl.StencilMask(bit)
-
-    // an earlier clip at this depth in the same frame left its bit set, so zero it everywhere
-    // or this clip also passes inside the old shape. Clip edges off so the shader discard nothing.
-    width, height := _bind_target(_state.layer)
-    fullscreen := [4]Vertex{
-        {pos = {0, 0}},
-        {pos = {f32(width), 0}},
-        {pos = {f32(width), f32(height)}},
-        {pos = {0, f32(height)}},
-    }
-    indices := [6]u32{0, 1, 2, 0, 2, 3}
-    edges := clip_edge_count
-    clip_edge_count = 0
-    gl.StencilFunc(gl.ALWAYS, 0, 0)
-    gl.StencilOp(gl.KEEP, gl.KEEP, gl.ZERO)
-    _draw(_state.layer, fullscreen[:], indices[:], INVALID_TEXTURE, nil, .Opaque)
-    clip_edge_count = edges
-
-    gl.StencilFunc(gl.ALWAYS, i32(bit), bit)
-    gl.StencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
-}
-
-@(private="file")
-_stencil_use :: proc() {
-    bit := u32(1) << u32(_state.stencil_depth)
-    gl.ColorMask(true, true, true, true)
-    gl.StencilMask(0)
-    gl.StencilFunc(gl.EQUAL, i32(bit), bit)
-    gl.StencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
-}
-
-@(private="file")
-_stencil_pop :: proc() {
-    if _state.stencil_depth > 0 do _state.stencil_depth -= 1
+_stencil_restore :: proc() {
     gl.ColorMask(true, true, true, true)
     gl.StencilMask(0)
     if _state.stencil_depth == 0 {
         gl.StencilFunc(gl.ALWAYS, 0, 0)
     } else {
-        bit := u32(1) << u32(_state.stencil_depth)
-        gl.StencilFunc(gl.EQUAL, i32(bit), bit)
+        ref := i32(min(_state.stencil_depth, 255))
+        gl.StencilFunc(gl.EQUAL, ref, 0xff)
     }
+    gl.StencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
+}
+
+@(private="file")
+_stencil_push :: proc() {
+    prev := i32(min(_state.stencil_depth, 254))
+    _state.stencil_depth += 1
+    gl.ColorMask(false, false, false, false)
+    gl.StencilMask(0xff)
+    gl.StencilFunc(gl.EQUAL, prev, 0xff)
+    gl.StencilOp(gl.KEEP, gl.KEEP, gl.INCR)
+}
+
+@(private="file")
+_stencil_use :: proc() {
+    _stencil_restore()
+}
+
+@(private="file")
+_stencil_pop :: proc(bounds: Maybe(common.Rect) = nil) {
+    if _state.stencil_depth == 0 do return
+    was := i32(min(_state.stencil_depth, 255))
+    _state.stencil_depth -= 1
+
+    width, height := _bind_target(_state.layer)
+    r := bounds.? or_else common.Rect{0, 0, f32(width), f32(height)}
+    quad := [4]Vertex{
+        {pos = {r.x, r.y}},
+        {pos = {r.x + r.w, r.y}},
+        {pos = {r.x + r.w, r.y + r.h}},
+        {pos = {r.x, r.y + r.h}},
+    }
+    indices := [6]u32{0, 1, 2, 0, 2, 3}
+    edges := clip_edge_count
+    clip_edge_count = 0
+    gl.ColorMask(false, false, false, false)
+    gl.StencilMask(0xff)
+    gl.StencilFunc(gl.EQUAL, was, 0xff)
+    gl.StencilOp(gl.KEEP, gl.KEEP, gl.DECR)
+    _draw(_state.layer, quad[:], indices[:], INVALID_TEXTURE, nil, .Opaque)
+    clip_edge_count = edges
+
+    _stencil_restore()
 }
 
 @(private="file")
@@ -929,9 +1035,9 @@ _layer_begin :: proc(target: Render_Target) -> int {
 @(private="file")
 _layer_end :: proc(parent: Render_Target, token: int) {
     _state.layer = parent
-    _state.stencil_depth = token + 1
+    _state.stencil_depth = token
     _bind_target(parent)
-    _stencil_pop()
+    _stencil_restore()
 }
 
 @(private="file")
@@ -984,6 +1090,8 @@ RENDERER_WEBGL :: Renderer {
     layer_begin           = _layer_begin,
     layer_end             = _layer_end,
     draw_effect           = _draw_effect,
+    supports_format       = _supports_format,
+    bind_aux_texture      = _bind_aux_texture,
     create_state          = _create_state,
     free_state            = _free_state,
     init                  = _init,
@@ -996,10 +1104,13 @@ RENDERER_WEBGL :: Renderer {
     present               = _present,
     draw                  = _draw,
     draw_mesh             = _draw_mesh,
+    destroy_mesh          = _destroy_mesh,
     draw_glyphs           = _draw_glyphs,
     draw_glyph_mesh       = _draw_glyph_mesh,
+    draw_robin            = _draw_robin,
     draw_robin_mesh       = _draw_robin_mesh,
     draw_msdf_mesh        = _draw_msdf,
+    destroy_glyph_mesh    = _destroy_glyph_mesh,
     create_texture        = _create_texture,
     destroy_texture       = _destroy_texture,
     update_texture        = _update_texture,
@@ -1011,10 +1122,35 @@ RENDERER_WEBGL :: Renderer {
     resize                = _resize,
     swapchain_size        = _size,
     read_pixels           = _read,
+    read_pixels_rect      = _read_rect,
     stencil_clear         = _stencil_clear,
     stencil_push_clip     = _stencil_push,
     stencil_use_clip      = _stencil_use,
     stencil_pop_clip      = _stencil_pop,
+}
+
+@(private = "file")
+_destroy_mesh_entry :: proc(meshes: ^[dynamic]Web_Mesh, free_list: ^[dynamic]u32, idx: u32) {
+    if _state == nil || idx == 0 do return
+    i := int(idx) - 1
+    if i < 0 || i >= len(meshes) do return
+    _delete_mesh(meshes[i])
+    meshes[i] = {}
+    append(free_list, idx)
+}
+
+@(private = "file")
+_destroy_mesh :: proc(mesh: ^Mesh) {
+    if mesh == nil || mesh.idx == 0 do return
+    _destroy_mesh_entry(&_state.meshes, &_state.free_meshes, mesh.idx)
+    mesh^ = {}
+}
+
+@(private = "file")
+_destroy_glyph_mesh :: proc(mesh: ^Glyph_Mesh) {
+    if mesh == nil || mesh.idx == 0 do return
+    _destroy_mesh_entry(&_state.glyph_meshes, &_state.free_glyph_meshes, mesh.idx)
+    mesh^ = {}
 }
 
 @(private = "file")
@@ -1025,4 +1161,13 @@ _blend_over :: proc() {
 @(private = "file")
 _blend_additive :: proc() {
     gl.BlendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+}
+
+@(private="file")
+_supports_format :: proc(format: Pixel_Format) -> bool {
+    return format != .RG8
+}
+
+@(private="file")
+_bind_aux_texture :: proc(texture: Texture) {
 }

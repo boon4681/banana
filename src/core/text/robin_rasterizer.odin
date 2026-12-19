@@ -38,8 +38,8 @@ Robin_Bounds :: struct {
     mn, mx: [2]f32,
 }
 
-@(private="file")
-_robin_root_eligibility :: proc(y1, y2, y3, y: f32) -> u32 {
+@(private="file", optimization_mode="favor_size")
+_robin_root_eligibility :: #force_inline proc(y1, y2, y3, y: f32) -> u32 {
     shift := u32(0)
     if y > y1 do shift |= 1
     if y > y2 do shift |= 2
@@ -47,8 +47,8 @@ _robin_root_eligibility :: proc(y1, y2, y3, y: f32) -> u32 {
     return (0x2E74 >> shift) & 0x0101
 }
 
-@(private="file")
-_robin_eval :: proc(a, b, c: f32, t: f32) -> f32 {
+@(private="file", optimization_mode="favor_size")
+_robin_eval :: #force_inline proc(a, b, c: f32, t: f32) -> f32 {
     return (a * t + b) * t + c
 }
 
@@ -75,7 +75,7 @@ _robin_curve_prepare :: proc(p1, p2, p3: [2]f32) -> Robin_Curve {
 
 // L-shaped crossing count used by the ROBIN shader.
 // Summed over a closed outline it is the ordinary non-zero winding number.
-@(private)
+@(private, optimization_mode="favor_size")
 _robin_curve_crossing_prepared :: proc(rc: Robin_Curve, line_y: f32, q: [2]f32) -> i32 {
     change: i32 = 0
     if rc.p1.x < q.x && rc.p1.y < line_y do change += 1
@@ -116,7 +116,24 @@ _robin_curve_bounds :: proc(points: [][2]f32, curve: int) -> Robin_Bounds {
     return b
 }
 
+@(private="file")
+_add_rect :: #force_inline proc(diff: []i32, stride: int, x0, x1, y0, y1: int, val: i32) {
+    if x0 > x1 || y0 > y1 do return
+    diff[y0 * stride + x0] += val
+    diff[y0 * stride + x1 + 1] -= val
+    diff[(y1 + 1) * stride + x0] -= val
+    diff[(y1 + 1) * stride + x1 + 1] += val
+}
+
+@(private="file")
+_add_col_suffix :: #force_inline proc(diff: []i32, stride, height, x, y_start: int, val: i32) {
+    if y_start >= height do return
+    diff[y_start * stride + x] += val
+    diff[y_start * stride + x + 1] -= val
+}
+
 // Build ROBIN raster.
+@(optimization_mode="favor_size")
 robin_build_raster :: proc(
     points: [][2]f32,
     bounds_min, bounds_max: [2]f32,
@@ -134,96 +151,164 @@ robin_build_raster :: proc(
     }
     if width <= 0 || height <= 0 || len(points) < 3 do return r
 
-    r.cells = make([]Robin_Cell, width * height, allocator)
+    cell_count := width * height
+    r.cells = make([]Robin_Cell, cell_count, allocator)
     span := bounds_max - bounds_min
     curve_count := len(points) / 3
-
-    bounds := make([]Robin_Bounds, curve_count, context.temp_allocator)
-    defer delete(bounds, context.temp_allocator)
-    prepared := make([]Robin_Curve, curve_count, context.temp_allocator)
-    defer delete(prepared, context.temp_allocator)
-    for curve in 0 ..< curve_count {
-        bounds[curve] = _robin_curve_bounds(points, curve)
-        i := curve * 3
-        prepared[curve] = _robin_curve_prepare(points[i], points[i + 1], points[i + 2])
-    }
-
-    // Sample centres, one per column.
-    centres := make([]f32, width, context.temp_allocator)
-    defer delete(centres, context.temp_allocator)
-    for x in 0 ..< width {
-        lo_x := bounds_min.x + span.x * f32(x) / f32(width)
-        hi_x := bounds_min.x + span.x * f32(x + 1) / f32(width)
-        centres[x] = (lo_x + hi_x) * 0.5
-    }
-
-    step_counts := make([]u32, width, context.temp_allocator)
-    defer delete(step_counts, context.temp_allocator)
-    step_range := make([][2]int, curve_count, context.temp_allocator)
-    defer delete(step_range, context.temp_allocator)
-
-    for curve in 0 ..< curve_count {
-        b := bounds[curve]
-        s0, s1 := width, -1
-        for s in 0 ..< width {
-            hit: bool
-            if s == 0 {
-                hit = b.mn.x < centres[0]
-            } else {
-                hit = b.mx.x >= centres[s - 1] && b.mn.x < centres[s]
-            }
-            if hit {
-                if s < s0 do s0 = s
-                s1 = s
-            }
-        }
-        step_range[curve] = {s0, s1}
-        for s in s0 ..= s1 do step_counts[s] += 1
-    }
-
-    step_offsets := make([]u32, width + 1, context.temp_allocator)
-    defer delete(step_offsets, context.temp_allocator)
-    step_total: u32
-    for s in 0 ..< width {
-        step_offsets[s] = step_total
-        step_total += step_counts[s]
-    }
-    step_offsets[width] = step_total
-
-    step_lists := make([]u32, step_total, context.temp_allocator)
-    defer delete(step_lists, context.temp_allocator)
-    step_cursor := make([]u32, width, context.temp_allocator)
-    defer delete(step_cursor, context.temp_allocator)
-    copy(step_cursor, step_offsets[:width])
-    for curve in 0 ..< curve_count {
-        r := step_range[curve]
-        if r[1] < r[0] do continue
-        for s in r[0] ..= r[1] {
-            step_lists[step_cursor[s]] = u32(curve)
-            step_cursor[s] += 1
-        }
-    }
-
-    cell_count := width * height
-    counts := make([]u32, cell_count + 1, context.temp_allocator)
-    defer delete(counts, context.temp_allocator)
-
     inv_cell := [2]f32{f32(width) / span.x, f32(height) / span.y}
-    curve_span := make([][4]int, curve_count, context.temp_allocator)
-    defer delete(curve_span, context.temp_allocator)
+    cell_size := [2]f32{span.x / f32(width), span.y / f32(height)}
+
+    // Use stack storage for the standard 16x16 grid to avoid per-glyph allocator churn.
+    STACK_DIM :: 16
+    use_stack := width <= STACK_DIM && height <= STACK_DIM
+
+    counts_stack: [STACK_DIM * STACK_DIM + 1]u32
+    cursor_stack: [STACK_DIM * STACK_DIM]u32
+    diff_stack:   [(STACK_DIM + 1) * (STACK_DIM + 1)]i32
+
+    counts: []u32
+    cursor: []u32
+    diff:   []i32
+    stride := width + 1
+    if use_stack {
+        counts = counts_stack[:cell_count + 1]
+        cursor = cursor_stack[:cell_count]
+        diff = diff_stack[:(height + 1) * stride]
+    } else {
+        counts = make([]u32, cell_count + 1, context.temp_allocator)
+        cursor = make([]u32, cell_count, context.temp_allocator)
+        diff = make([]i32, (height + 1) * stride, context.temp_allocator)
+    }
+    defer if !use_stack {
+        delete(counts, context.temp_allocator)
+        delete(cursor, context.temp_allocator)
+        delete(diff, context.temp_allocator)
+    }
+
+    Curve_Span :: struct {
+        x0, x1, y0, y1:     u8,
+        ex0, ex1, ey0, ey1: u8,
+    }
+    STACK_CURVES :: 256
+    span_stack: [STACK_CURVES]Curve_Span
+    curve_span: []Curve_Span
+    if use_stack && curve_count <= STACK_CURVES {
+        curve_span = span_stack[:curve_count]
+    } else {
+        curve_span = make([]Curve_Span, curve_count, context.temp_allocator)
+    }
+    defer if !(use_stack && curve_count <= STACK_CURVES) {
+        delete(curve_span, context.temp_allocator)
+    }
 
     for curve in 0 ..< curve_count {
-        b := bounds[curve]
-        b.mn -= margin
-        b.mx += margin
-        x0 := clamp(int((b.mn.x - bounds_min.x) * inv_cell.x), 0, width - 1)
-        x1 := clamp(int((b.mx.x - bounds_min.x) * inv_cell.x), 0, width - 1)
-        y0 := clamp(int((b.mn.y - bounds_min.y) * inv_cell.y), 0, height - 1)
-        y1 := clamp(int((b.mx.y - bounds_min.y) * inv_cell.y), 0, height - 1)
-        curve_span[curve] = {x0, x1, y0, y1}
+        i := curve * 3
+        p1, p2, p3 := points[i], points[i + 1], points[i + 2]
+
+        mnx := min(p1.x, min(p2.x, p3.x))
+        mxx := max(p1.x, max(p2.x, p3.x))
+        mny := min(p1.y, min(p2.y, p3.y))
+        mxy := max(p1.y, max(p2.y, p3.y))
+
+        ex0 := clamp(int(math.floor((mnx - bounds_min.x) * inv_cell.x)), 0, width - 1)
+        ex1 := clamp(int(math.floor((mxx - bounds_min.x) * inv_cell.x)), 0, width - 1)
+        ey0 := clamp(int(math.floor((mny - bounds_min.y) * inv_cell.y)), 0, height - 1)
+        ey1 := clamp(int(math.floor((mxy - bounds_min.y) * inv_cell.y)), 0, height - 1)
+
+        x0 := clamp(int((mnx - margin.x - bounds_min.x) * inv_cell.x), 0, width - 1)
+        x1 := clamp(int((mxx + margin.x - bounds_min.x) * inv_cell.x), 0, width - 1)
+        y0 := clamp(int((mny - margin.y - bounds_min.y) * inv_cell.y), 0, height - 1)
+        y1 := clamp(int((mxy + margin.y - bounds_min.y) * inv_cell.y), 0, height - 1)
+
+        curve_span[curve] = {u8(x0), u8(x1), u8(y0), u8(y1), u8(ex0), u8(ex1), u8(ey0), u8(ey1)}
+
+        // Count '+'-cross cell memberships.
         for cy in y0 ..= y1 {
-            for cx in x0 ..= x1 {
-                counts[cy * width + cx] += 1
+            row := cy * width
+            for cx in ex0 ..= ex1 do counts[row + cx] += 1
+        }
+        for cy in ey0 ..= ey1 {
+            row := cy * width
+            for cx in x0 ..< ex0 do counts[row + cx] += 1
+            for cx in ex1 + 1 ..= x1 do counts[row + cx] += 1
+        }
+
+        // Endpoint contributions to partial_winding = total - local.
+        // p1 contributes +1 where p1.x < q.x && p1.y < lo_y; p3 contributes -1.
+        xp1 := clamp(int(math.floor((p1.x - bounds_min.x) * inv_cell.x - 0.5)) + 1, 0, width)
+        for xp1 > 0 && p1.x < bounds_min.x + (f32(xp1) - 0.5) * cell_size.x do xp1 -= 1
+        for xp1 < width && !(p1.x < bounds_min.x + (f32(xp1) + 0.5) * cell_size.x) do xp1 += 1
+        yp1 := clamp(int(math.floor((p1.y - bounds_min.y) * inv_cell.y)) + 1, 0, height)
+        for yp1 > 0 && p1.y < bounds_min.y + f32(yp1 - 1) * cell_size.y do yp1 -= 1
+        for yp1 < height && !(p1.y < bounds_min.y + f32(yp1) * cell_size.y) do yp1 += 1
+        if xp1 < width && yp1 < height {
+            // Total suffix [xp1..width-1] x [yp1..height-1]
+            diff[yp1 * stride + xp1] += 1
+            // Subtract local on vertical bar [max(ex0, xp1)..ex1] x [max(y0, yp1)..y1]
+            _add_rect(diff, stride, max(ex0, xp1), ex1, max(y0, yp1), y1, -1)
+            // Subtract local on right wing [max(ex1+1, xp1)..x1] x [max(ey0, yp1)..ey1]
+            _add_rect(diff, stride, max(ex1 + 1, xp1), x1, max(ey0, yp1), ey1, -1)
+        }
+
+        xp3 := clamp(int(math.floor((p3.x - bounds_min.x) * inv_cell.x - 0.5)) + 1, 0, width)
+        for xp3 > 0 && p3.x < bounds_min.x + (f32(xp3) - 0.5) * cell_size.x do xp3 -= 1
+        for xp3 < width && !(p3.x < bounds_min.x + (f32(xp3) + 0.5) * cell_size.x) do xp3 += 1
+        yp3 := clamp(int(math.floor((p3.y - bounds_min.y) * inv_cell.y)) + 1, 0, height)
+        for yp3 > 0 && p3.y < bounds_min.y + f32(yp3 - 1) * cell_size.y do yp3 -= 1
+        for yp3 < height && !(p3.y < bounds_min.y + f32(yp3) * cell_size.y) do yp3 += 1
+        if xp3 < width && yp3 < height {
+            diff[yp3 * stride + xp3] -= 1
+            _add_rect(diff, stride, max(ex0, xp3), ex1, max(y0, yp3), y1, 1)
+            _add_rect(diff, stride, max(ex1 + 1, xp3), x1, max(ey0, yp3), ey1, 1)
+        }
+
+        // Solve vertical-ray x-roots ONCE per crossed column x in ex0..=ex1 (not 16x per row!).
+        a := p1 - 2 * p2 + p3
+        b := 2 * (p2 - p1)
+        linear := abs(a.x) < 1.0 / 65536.0
+        degenerate := linear && abs(b.x) < 1e-12
+        inv_bx := 1 / b.x if (linear && !degenerate) else 0
+        inv_2ax := 1 / (2 * a.x) if !linear else 0
+        bx_sq := b.x * b.x
+
+        for x in ex0 ..= ex1 {
+            qx := bounds_min.x + (f32(x) + 0.5) * cell_size.x
+            v_code := _robin_root_eligibility(p1.x, p2.x, p3.x, qx)
+            if v_code == 0 || degenerate do continue
+
+            r0, r1: f32
+            if linear {
+                t := -(p1.x - qx) * inv_bx
+                r0, r1 = t, t
+            } else {
+                d := math.sqrt(max(bx_sq - 4 * a.x * (p1.x - qx), 0))
+                r0 = (-b.x - d) * inv_2ax
+                r1 = (-b.x + d) * inv_2ax
+            }
+
+            if v_code & 1 != 0 {
+                yv := (a.y * r0 + b.y) * r0 + p1.y
+                ry := clamp(int(math.floor((yv - bounds_min.y) * inv_cell.y - 0.5)) + 1, 0, height)
+                for ry > 0 && yv < bounds_min.y + (f32(ry) - 0.5) * cell_size.y do ry -= 1
+                for ry < height && !(yv < bounds_min.y + (f32(ry) + 0.5) * cell_size.y) do ry += 1
+                if ry < y0 {
+                    _add_rect(diff, stride, x, x, ry, y0 - 1, 1)
+                    _add_col_suffix(diff, stride, height, x, y1 + 1, 1)
+                } else {
+                    _add_col_suffix(diff, stride, height, x, max(ry, y1 + 1), 1)
+                }
+            }
+            if v_code > 1 {
+                yv := (a.y * r1 + b.y) * r1 + p1.y
+                ry := clamp(int(math.floor((yv - bounds_min.y) * inv_cell.y - 0.5)) + 1, 0, height)
+                for ry > 0 && yv < bounds_min.y + (f32(ry) - 0.5) * cell_size.y do ry -= 1
+                for ry < height && !(yv < bounds_min.y + (f32(ry) + 0.5) * cell_size.y) do ry += 1
+                if ry < y0 {
+                    _add_rect(diff, stride, x, x, ry, y0 - 1, -1)
+                    _add_col_suffix(diff, stride, height, x, y1 + 1, -1)
+                } else {
+                    _add_col_suffix(diff, stride, height, x, max(ry, y1 + 1), -1)
+                }
             }
         }
     }
@@ -237,62 +322,58 @@ robin_build_raster :: proc(
     }
 
     members := make([]u32, int(running), allocator)
-    cursor := make([]u32, cell_count, context.temp_allocator)
-    defer delete(cursor, context.temp_allocator)
     copy(cursor, offsets[:cell_count])
     for curve in 0 ..< curve_count {
         s := curve_span[curve]
-        for cy in s[2] ..= s[3] {
-            for cx in s[0] ..= s[1] {
-                ci := cy * width + cx
-                members[cursor[ci]] = u32(curve)
+        x0, x1, y0, y1 := int(s.x0), int(s.x1), int(s.y0), int(s.y1)
+        ex0, ex1, ey0, ey1 := int(s.ex0), int(s.ex1), int(s.ey0), int(s.ey1)
+        u := u32(curve)
+        for cy in y0 ..= y1 {
+            row := cy * width
+            for cx in ex0 ..= ex1 {
+                ci := row + cx
+                members[cursor[ci]] = u
+                cursor[ci] += 1
+            }
+        }
+        for cy in ey0 ..= ey1 {
+            row := cy * width
+            for cx in x0 ..< ex0 {
+                ci := row + cx
+                members[cursor[ci]] = u
+                cursor[ci] += 1
+            }
+            for cx in ex1 + 1 ..= x1 {
+                ci := row + cx
+                members[cursor[ci]] = u
                 cursor[ci] += 1
             }
         }
     }
 
+    // 2D prefix sum of diff -> partial_winding for every cell.
     for y in 0 ..< height {
-        cell_size := [2]f32{
-            span.x / f32(width),
-            span.y / f32(height),
-        }
-        lo_y := bounds_min.y + f32(y) * cell_size.y
-        hi_y := lo_y + cell_size.y
-        total: i32
-        prev_qx: f32
-
+        row := y * stride
+        prev_row := (y - 1) * stride
+        acc: i32
         for x in 0 ..< width {
-            lo := [2]f32{bounds_min.x + span.x * f32(x) / f32(width), lo_y}
-            hi := [2]f32{bounds_min.x + span.x * f32(x + 1) / f32(width), hi_y}
+            acc += diff[row + x]
+            pw := acc
+            if y > 0 {
+                pw += diff[prev_row + x]
+            }
+            diff[row + x] = pw
             ci := y * width + x
-            first := int(offsets[ci])
-            cell_members := members[first:offsets[ci + 1]]
-
-            q := (lo + hi) * 0.5
-            step := step_lists[step_offsets[x]:step_offsets[x + 1]]
-            if x == 0 {
-                for curve in step {
-                    total += _robin_curve_crossing_prepared(prepared[curve], lo.y, q)
-                }
-            } else {
-                for curve in step {
-                    total += _robin_curve_crossing_prepared(prepared[curve], lo.y, q)
-                    total -= _robin_curve_crossing_prepared(prepared[curve], lo.y, {prev_qx, q.y})
-                }
-            }
-            prev_qx = q.x
-            local: i32
-            for curve in cell_members {
-                local += _robin_curve_crossing_prepared(prepared[curve], lo.y, q)
-            }
-            count := len(cell_members)
+            first := offsets[ci]
+            count := int(offsets[ci + 1] - first)
             r.cells[ci] = {
-                partial_winding = i16(total - local),
-                first           = u32(first),
+                partial_winding = i16(pw),
+                first           = first,
                 count           = u16(min(count, int(max(u16)))),
             }
         }
     }
+
     r.memberships = members[:]
     return r
 }

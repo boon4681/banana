@@ -117,6 +117,19 @@ _draw_glyph_mesh :: proc(
 }
 
 @(private="file")
+_draw_robin :: proc(
+    target:       Render_Target,
+    vertices:     []Glyph_Vertex,
+    indices:      []u32,
+    transform:    common.Mat3x3,
+    data:         [][2]f32,
+    data_version: u64,
+    scissor:      Maybe(common.Rect),
+) {
+    panic("banana render backend 'nil': draw_robin()")
+}
+
+@(private="file")
 _draw_robin_mesh :: proc(
     target:           Render_Target,
     mesh:             ^Glyph_Mesh,
@@ -202,6 +215,11 @@ _read_pixels :: proc(target: Render_Target, allocator: runtime.Allocator) -> ([]
 }
 
 @(private="file")
+_read_pixels_rect :: proc(target: Render_Target, rect: common.Rect, dst: []u8) -> bool {
+    panic("banana render backend 'nil': read_pixels_rect()")
+}
+
+@(private="file")
 _stencil_clear :: proc() {
     panic("banana render backend 'nil': stencil_clear()")
 }
@@ -217,7 +235,7 @@ _stencil_use_clip :: proc() {
 }
 
 @(private="file")
-_stencil_pop_clip :: proc() {
+_stencil_pop_clip :: proc(bounds: Maybe(common.Rect) = nil) {
     panic("banana render backend 'nil': stencil_pop_clip()")
 }
 
@@ -236,10 +254,22 @@ _draw_effect :: proc(target: Render_Target, source: Texture, vertices: [4]Vertex
     panic("banana render backend 'nil': draw_effect()")
 }
 
+@(private="file")
+_destroy_mesh :: proc(mesh: ^Mesh) {
+    if mesh != nil do mesh^ = {}
+}
+
+@(private="file")
+_destroy_glyph_mesh :: proc(mesh: ^Glyph_Mesh) {
+    if mesh != nil do mesh^ = {}
+}
+
 RENDERER_NIL :: Renderer {
     layer_begin           = _layer_begin,
     layer_end             = _layer_end,
     draw_effect           = _draw_effect,
+    supports_format       = _supports_format,
+    bind_aux_texture      = _bind_aux_texture,
     create_state          = _create_state,
     free_state            = _free_state,
     init                  = _init,
@@ -252,10 +282,13 @@ RENDERER_NIL :: Renderer {
     present               = _present,
     draw                  = _draw,
     draw_mesh             = _draw_mesh,
+    destroy_mesh          = _destroy_mesh,
     draw_glyphs           = _draw_glyphs,
     draw_glyph_mesh       = _draw_glyph_mesh,
+    draw_robin            = _draw_robin,
     draw_robin_mesh       = _draw_robin_mesh,
     draw_msdf_mesh        = _draw_msdf_mesh,
+    destroy_glyph_mesh    = _destroy_glyph_mesh,
     create_texture        = _create_texture,
     destroy_texture       = _destroy_texture,
     update_texture        = _update_texture,
@@ -267,8 +300,18 @@ RENDERER_NIL :: Renderer {
     resize                = _resize,
     swapchain_size        = _swapchain_size,
     read_pixels           = _read_pixels,
+    read_pixels_rect      = _read_pixels_rect,
     stencil_clear         = _stencil_clear,
     stencil_push_clip     = _stencil_push_clip,
     stencil_use_clip      = _stencil_use_clip,
     stencil_pop_clip      = _stencil_pop_clip,
+}
+
+@(private="file")
+_supports_format :: proc(format: Pixel_Format) -> bool {
+    return format != .RG8
+}
+
+@(private="file")
+_bind_aux_texture :: proc(texture: Texture) {
 }

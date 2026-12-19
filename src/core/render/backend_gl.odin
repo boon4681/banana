@@ -2,6 +2,7 @@
 package render
 
 import "core:math/linalg"
+import "core:mem"
 import "base:runtime"
 import "core:fmt"
 import gl "vendor:OpenGL"
@@ -13,11 +14,18 @@ GL_DIRECT_BACKBUFFER :: #config(BANANA_GL_DIRECT_BACKBUFFER, true)
 
 // state of the OpenGL 3.3 core backend, one per window
 @(private="file")
+GL_Ring :: struct {
+    cap: int,
+    pos: int,
+}
+
+@(private="file")
 GL_State :: struct {
     render: Render_Interface,
 
     using gl_program: GL_Program,
     vao, vbo, ibo: u32,
+    vbo_ring, ibo_ring: GL_Ring,
 
     swapchain_w:    int,
     swapchain_h:    int,
@@ -28,10 +36,13 @@ GL_State :: struct {
     textures:       [dynamic]GL_Texture,
     render_targets: [dynamic]GL_RT,
     meshes:         [dynamic]GL_Glyph_Mesh,
+    free_meshes:    [dynamic]u32,
 
     using gl_glyph: GL_GLYPH_Program,
     glyph_vao, glyph_vbo, glyph_ibo: u32,
+    glyph_vbo_ring, glyph_ibo_ring:  GL_Ring,
     glyph_meshes:                    [dynamic]GL_Glyph_Mesh,
+    free_glyph_meshes:               [dynamic]u32,
     curve_buf, curve_tex:            u32,
     curves_version:                  u64,
 
@@ -195,6 +206,8 @@ _init :: proc(
     _state.render_targets = make([dynamic]GL_RT, 0, allocator)
     _state.meshes = make([dynamic]GL_Glyph_Mesh, 0, allocator)
     _state.glyph_meshes = make([dynamic]GL_Glyph_Mesh, 0, allocator)
+    _state.free_meshes = make([dynamic]u32, 0, allocator)
+    _state.free_glyph_meshes = make([dynamic]u32, 0, allocator)
 
     if !render.make_context(render.state, options) {
         panic("render backend 'gl': glue.make_context failed")
@@ -216,6 +229,7 @@ _init :: proc(
         loc_has_tex    = gl.GetUniformLocation(program, "u_has_tex"),
         loc_tex        = gl.GetUniformLocation(program, "u_tex")
     }
+    gl.Uniform1i(gl.GetUniformLocation(program, "u_aux"), AUX_TEXTURE_UNIT)
 
     vaos: [1]u32
     gl.GenVertexArrays(1, &vaos[0])
@@ -248,7 +262,7 @@ _init :: proc(
         glyph_program        = glyph_program,
         glyph_loc_resolution = gl.GetUniformLocation(glyph_program, "u_resolution"),
         glyph_loc_transform  = gl.GetUniformLocation(glyph_program, "u_transform"),
-        glyph_loc_v_curves   = gl.GetUniformLocation(glyph_program, "v_curves")
+        glyph_loc_v_curves   = gl.GetUniformLocation(glyph_program, "u_curves")
     }
 
     when GL_ROBIN_ENABLED {
@@ -409,6 +423,7 @@ _shutdown :: proc() {
     if _state.msdf_program != 0 do gl.DeleteProgram(_state.msdf_program)
     if _state.effect_program != 0 do gl.DeleteProgram(_state.effect_program)
     if _state.present_program != 0 do gl.DeleteProgram(_state.present_program)
+    if _state.resolve_program != 0 do gl.DeleteProgram(_state.resolve_program)
     if _state.encoded_fbo != 0 do gl.DeleteFramebuffers(1, &_state.encoded_fbo)
     if _state.encoded_tex != 0 do gl.DeleteTextures(1, &_state.encoded_tex)
     for mesh in _state.glyph_meshes {
@@ -441,6 +456,8 @@ _shutdown :: proc() {
     delete(_state.textures)
     delete(_state.render_targets)
     delete(_state.glyph_meshes)
+    delete(_state.free_meshes)
+    delete(_state.free_glyph_meshes)
     delete(_state.meshes)
 }
 
@@ -617,16 +634,40 @@ _encode_screen :: proc(r: common.Rect) -> (x0, y0, x1, y1: i32, ok: bool) {
 }
 
 @(private="file")
-_stream_buffer :: proc(target: u32, size: int, data: rawptr) {
-    if size <= 0 do return
+_stream_ring :: proc(target: u32, ring: ^GL_Ring, align: int, size: int, data: rawptr) -> int {
+    if size <= 0 do return 0
+    a := max(align, 4)
+    aligned := ((ring.pos + a - 1) / a) * a
+    flags: u32 = gl.MAP_WRITE_BIT | gl.MAP_UNSYNCHRONIZED_BIT
+    if ring.cap == 0 || size > ring.cap {
+        ring.cap = max(size * 2, ring.cap * 2, 512 * 1024)
+        gl.BufferData(target, ring.cap, nil, gl.STREAM_DRAW)
+        aligned = 0
+        flags = gl.MAP_WRITE_BIT | gl.MAP_INVALIDATE_BUFFER_BIT
+    } else if aligned + size > ring.cap {
+        aligned = 0
+        flags = gl.MAP_WRITE_BIT | gl.MAP_INVALIDATE_BUFFER_BIT
+    }
+    ptr := gl.MapBufferRange(target, aligned, size, flags)
+    if ptr != nil {
+        mem.copy(ptr, data, size)
+        gl.UnmapBuffer(target)
+        ring.pos = aligned + size
+        return aligned
+    }
     gl.BufferData(target, size, nil, gl.STREAM_DRAW)
     gl.BufferSubData(target, 0, size, data)
+    ring.cap = size
+    ring.pos = size
+    return 0
 }
 
 @(private="file")
 _upload_buffer :: proc(target: u32, size: int, data: rawptr) {
     if size <= 0 do return
+    start := common.profile_begin(.Mesh_Upload)
     gl.BufferData(target, size, data, gl.STATIC_DRAW)
+    common.profile_end(.Mesh_Upload, start)
 }
 
 @(private="file")
@@ -643,9 +684,13 @@ _draw :: proc(
 
     if r, ok := scissor.?; ok {
         y_bottom := i32(target_h) - i32(r.y) - i32(r.h)
-        if y_bottom < 0 do y_bottom = 0
+        sh := i32(r.h)
+        if y_bottom < 0 {
+            sh += y_bottom
+            y_bottom = 0
+        }
         gl.Enable(gl.SCISSOR_TEST)
-        gl.Scissor(i32(r.x), y_bottom, i32(r.w), i32(r.h))
+        gl.Scissor(i32(r.x), y_bottom, max(i32(r.w), 0), max(sh, 0))
     } else {
         gl.Disable(gl.SCISSOR_TEST)
     }
@@ -676,10 +721,10 @@ _draw :: proc(
 
     gl.BindVertexArray(_state.vao)
     gl.BindBuffer(gl.ARRAY_BUFFER, _state.vbo)
-    _stream_buffer(gl.ARRAY_BUFFER, len(vertices) * size_of(Vertex), &vertices[0])
+    voff := _stream_ring(gl.ARRAY_BUFFER, &_state.vbo_ring, size_of(Vertex), len(vertices) * size_of(Vertex), &vertices[0])
     gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, _state.ibo)
-    _stream_buffer(gl.ELEMENT_ARRAY_BUFFER, len(indices) * size_of(u32), &indices[0])
-    gl.DrawElements(gl.TRIANGLES, i32(len(indices)), gl.UNSIGNED_INT, nil)
+    ioff := _stream_ring(gl.ELEMENT_ARRAY_BUFFER, &_state.ibo_ring, size_of(u32), len(indices) * size_of(u32), &indices[0])
+    gl.DrawElementsBaseVertex(gl.TRIANGLES, i32(len(indices)), gl.UNSIGNED_INT, rawptr(uintptr(ioff)), i32(voff / size_of(Vertex)))
 }
 
 @(private="file")
@@ -716,8 +761,7 @@ _draw_mesh :: proc(
         gl.EnableVertexAttribArray(3)
         gl.VertexAttribIPointer(3, 1, gl.UNSIGNED_INT, stride, 20)
 
-        append(&_state.meshes, GL_Glyph_Mesh{vao = vaos[0], vbo = bufs[0], ibo = bufs[1]})
-        mesh.idx = u32(len(_state.meshes))
+        mesh.idx = _store_mesh(&_state.meshes, &_state.free_meshes, GL_Glyph_Mesh{vao = vaos[0], vbo = bufs[0], ibo = bufs[1]})
     }
 
     mi := int(mesh.idx) - 1
@@ -793,9 +837,13 @@ _draw_glyphs :: proc(
 
     if r, ok := scissor.?; ok {
         y_bottom := i32(target_h) - i32(r.y) - i32(r.h)
-        if y_bottom < 0 do y_bottom = 0
+        sh := i32(r.h)
+        if y_bottom < 0 {
+            sh += y_bottom
+            y_bottom = 0
+        }
         gl.Enable(gl.SCISSOR_TEST)
-        gl.Scissor(i32(r.x), y_bottom, i32(r.w), i32(r.h))
+        gl.Scissor(i32(r.x), y_bottom, max(i32(r.w), 0), max(sh, 0))
     } else {
         gl.Disable(gl.SCISSOR_TEST)
     }
@@ -823,10 +871,10 @@ _draw_glyphs :: proc(
 
     gl.BindVertexArray(_state.glyph_vao)
     gl.BindBuffer(gl.ARRAY_BUFFER, _state.glyph_vbo)
-    _stream_buffer(gl.ARRAY_BUFFER, len(vertices) * size_of(Glyph_Vertex), &vertices[0])
+    voff := _stream_ring(gl.ARRAY_BUFFER, &_state.glyph_vbo_ring, size_of(Glyph_Vertex), len(vertices) * size_of(Glyph_Vertex), &vertices[0])
     gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, _state.glyph_ibo)
-    _stream_buffer(gl.ELEMENT_ARRAY_BUFFER, len(indices) * size_of(u32), &indices[0])
-    gl.DrawElements(gl.TRIANGLES, i32(len(indices)), gl.UNSIGNED_INT, nil)
+    ioff := _stream_ring(gl.ELEMENT_ARRAY_BUFFER, &_state.glyph_ibo_ring, size_of(u32), len(indices) * size_of(u32), &indices[0])
+    gl.DrawElementsBaseVertex(gl.TRIANGLES, i32(len(indices)), gl.UNSIGNED_INT, rawptr(uintptr(ioff)), i32(voff / size_of(Glyph_Vertex)))
     gl.BindVertexArray(_state.vao)
 }
 
@@ -863,8 +911,7 @@ _draw_glyph_mesh :: proc(
         gl.EnableVertexAttribArray(3)
         gl.VertexAttribIPointer(3, 2, gl.UNSIGNED_INT, stride, 20)
 
-        append(&_state.glyph_meshes, GL_Glyph_Mesh{vao = vaos[0], vbo = bufs[0], ibo = bufs[1]})
-        mesh.idx = u32(len(_state.glyph_meshes))
+        mesh.idx = _store_mesh(&_state.glyph_meshes, &_state.free_glyph_meshes, GL_Glyph_Mesh{vao = vaos[0], vbo = bufs[0], ibo = bufs[1]})
     }
 
     mi := int(mesh.idx) - 1
@@ -885,9 +932,13 @@ _draw_glyph_mesh :: proc(
     target_w, target_h := _bind_target(target)
     if r, ok := scissor.?; ok {
         y_bottom := i32(target_h) - i32(r.y) - i32(r.h)
-        if y_bottom < 0 do y_bottom = 0
+        sh := i32(r.h)
+        if y_bottom < 0 {
+            sh += y_bottom
+            y_bottom = 0
+        }
         gl.Enable(gl.SCISSOR_TEST)
-        gl.Scissor(i32(r.x), y_bottom, i32(r.w), i32(r.h))
+        gl.Scissor(i32(r.x), y_bottom, max(i32(r.w), 0), max(sh, 0))
     } else {
         gl.Disable(gl.SCISSOR_TEST)
     }
@@ -912,6 +963,85 @@ _draw_glyph_mesh :: proc(
     gl.Uniform1i(_state.glyph_loc_v_curves, 0)
     gl.BindVertexArray(gm.vao)
     gl.DrawElements(gl.TRIANGLES, i32(gm.index_count), gl.UNSIGNED_INT, nil)
+    gl.BindVertexArray(_state.vao)
+}
+
+@(private="file")
+_draw_robin :: proc(
+    target:       Render_Target,
+    vertices:     []Glyph_Vertex,
+    indices:      []u32,
+    transform:    common.Mat3x3,
+    data:         [][2]f32,
+    data_version: u64,
+    scissor:      Maybe(common.Rect),
+) {
+    if !GL_ROBIN_ENABLED || len(vertices) == 0 || len(indices) == 0 do return
+    target_w, target_h := _bind_target(target)
+    if r, ok := scissor.?; ok {
+        y_bottom := i32(target_h) - i32(r.y) - i32(r.h)
+        sh := i32(r.h)
+        if y_bottom < 0 {
+            sh += y_bottom
+            y_bottom = 0
+        }
+        gl.Enable(gl.SCISSOR_TEST)
+        gl.Scissor(i32(r.x), y_bottom, max(i32(r.w), 0), max(sh, 0))
+    } else {
+        gl.Disable(gl.SCISSOR_TEST)
+    }
+    gl.Enable(gl.BLEND)
+    _blend_over()
+
+    if _state.robin_data_version != data_version && len(data) > 0 {
+        required_rows := (len(data) + GL_ROBIN_ATLAS_WIDTH - 1) / GL_ROBIN_ATLAS_WIDTH
+        atlas_height := 1
+        for atlas_height < required_rows do atlas_height *= 2
+        if atlas_height > _gl_max_texture_size() do return
+        upload_start := common.profile_begin(.Texture_Upload)
+        defer common.profile_end(.Texture_Upload, upload_start)
+        gl.BindTexture(gl.TEXTURE_2D, _state.robin_tex)
+        if _state.robin_atlas_width != GL_ROBIN_ATLAS_WIDTH ||
+        _state.robin_atlas_height != atlas_height {
+            gl.TexImage2D(
+                gl.TEXTURE_2D, 0, i32(gl.RG32F), GL_ROBIN_ATLAS_WIDTH, i32(atlas_height),
+                0, gl.RG, gl.FLOAT, nil,
+            )
+            _state.robin_atlas_width = GL_ROBIN_ATLAS_WIDTH
+            _state.robin_atlas_height = atlas_height
+        }
+        full_rows := len(data) / GL_ROBIN_ATLAS_WIDTH
+        if full_rows > 0 {
+            gl.TexSubImage2D(
+                gl.TEXTURE_2D, 0, 0, 0, GL_ROBIN_ATLAS_WIDTH, i32(full_rows),
+                gl.RG, gl.FLOAT, &data[0],
+            )
+        }
+        remainder := len(data) - full_rows * GL_ROBIN_ATLAS_WIDTH
+        if remainder > 0 {
+            gl.TexSubImage2D(
+                gl.TEXTURE_2D, 0, 0, i32(full_rows), i32(remainder), 1,
+                gl.RG, gl.FLOAT, &data[full_rows * GL_ROBIN_ATLAS_WIDTH],
+            )
+        }
+        _state.robin_data_version = data_version
+    }
+    gl.UseProgram(_state.robin_program)
+    _apply_clip_edges(.Robin, _state.robin_program, target, target_h)
+    gl.Uniform2f(_state.robin_loc_resolution, f32(target_w), f32(target_h))
+    matrix_values := transmute([9]f32)transform
+    gl.UniformMatrix3fv(_state.robin_loc_transform, 1, false, &matrix_values[0])
+    gl.ActiveTexture(gl.TEXTURE0)
+    gl.BindTexture(gl.TEXTURE_2D, _state.robin_tex)
+    gl.Uniform1i(_state.robin_loc_data, 0)
+    gl.Uniform1i(_state.robin_loc_data_width, i32(_state.robin_atlas_width))
+
+    gl.BindVertexArray(_state.glyph_vao)
+    gl.BindBuffer(gl.ARRAY_BUFFER, _state.glyph_vbo)
+    voff := _stream_ring(gl.ARRAY_BUFFER, &_state.glyph_vbo_ring, size_of(Glyph_Vertex), len(vertices) * size_of(Glyph_Vertex), &vertices[0])
+    gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, _state.glyph_ibo)
+    ioff := _stream_ring(gl.ELEMENT_ARRAY_BUFFER, &_state.glyph_ibo_ring, size_of(u32), len(indices) * size_of(u32), &indices[0])
+    gl.DrawElementsBaseVertex(gl.TRIANGLES, i32(len(indices)), gl.UNSIGNED_INT, rawptr(uintptr(ioff)), i32(voff / size_of(Glyph_Vertex)))
     gl.BindVertexArray(_state.vao)
 }
 
@@ -949,8 +1079,7 @@ _draw_robin_mesh :: proc(
         gl.EnableVertexAttribArray(3)
         gl.VertexAttribIPointer(3, 2, gl.UNSIGNED_INT, stride, 20)
 
-        append(&_state.glyph_meshes, GL_Glyph_Mesh{vao = vaos[0], vbo = bufs[0], ibo = bufs[1]})
-        mesh.idx = u32(len(_state.glyph_meshes))
+        mesh.idx = _store_mesh(&_state.glyph_meshes, &_state.free_glyph_meshes, GL_Glyph_Mesh{vao = vaos[0], vbo = bufs[0], ibo = bufs[1]})
     }
 
     mi := int(mesh.idx) - 1
@@ -971,9 +1100,13 @@ _draw_robin_mesh :: proc(
     target_w, target_h := _bind_target(target)
     if r, ok := scissor.?; ok {
         y_bottom := i32(target_h) - i32(r.y) - i32(r.h)
-        if y_bottom < 0 do y_bottom = 0
+        sh := i32(r.h)
+        if y_bottom < 0 {
+            sh += y_bottom
+            y_bottom = 0
+        }
         gl.Enable(gl.SCISSOR_TEST)
-        gl.Scissor(i32(r.x), y_bottom, i32(r.w), i32(r.h))
+        gl.Scissor(i32(r.x), y_bottom, max(i32(r.w), 0), max(sh, 0))
     } else {
         gl.Disable(gl.SCISSOR_TEST)
     }
@@ -987,6 +1120,8 @@ _draw_robin_mesh :: proc(
         // growing past GL_MAX_TEXTURE_SIZE make TexImage2D fail
         // but the TexSubImage2D calls below would still write a full-size upload
         if atlas_height > _gl_max_texture_size() do return
+        upload_start := common.profile_begin(.Texture_Upload)
+        defer common.profile_end(.Texture_Upload, upload_start)
         gl.BindTexture(gl.TEXTURE_2D, _state.robin_tex)
         if _state.robin_atlas_width != GL_ROBIN_ATLAS_WIDTH ||
         _state.robin_atlas_height != atlas_height {
@@ -1058,8 +1193,7 @@ _draw_msdf_mesh :: proc(
         gl.VertexAttribPointer(1, 2, gl.FLOAT, false, stride, 8)
         gl.EnableVertexAttribArray(2)
         gl.VertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, stride, 16)
-        append(&_state.glyph_meshes, GL_Glyph_Mesh{vao = vaos[0], vbo = bufs[0], ibo = bufs[1]})
-        mesh.idx = u32(len(_state.glyph_meshes))
+        mesh.idx = _store_mesh(&_state.glyph_meshes, &_state.free_glyph_meshes, GL_Glyph_Mesh{vao = vaos[0], vbo = bufs[0], ibo = bufs[1]})
     }
 
     mi := int(mesh.idx) - 1
@@ -1080,9 +1214,13 @@ _draw_msdf_mesh :: proc(
     target_w, target_h := _bind_target(target)
     if r, ok := scissor.?; ok {
         y_bottom := i32(target_h) - i32(r.y) - i32(r.h)
-        if y_bottom < 0 do y_bottom = 0
+        sh := i32(r.h)
+        if y_bottom < 0 {
+            sh += y_bottom
+            y_bottom = 0
+        }
         gl.Enable(gl.SCISSOR_TEST)
-        gl.Scissor(i32(r.x), y_bottom, i32(r.w), i32(r.h))
+        gl.Scissor(i32(r.x), y_bottom, max(i32(r.w), 0), max(sh, 0))
     } else {
         gl.Disable(gl.SCISSOR_TEST)
     }
@@ -1104,6 +1242,8 @@ _draw_msdf_mesh :: proc(
 
 @(private="file")
 _create_texture :: proc(data: []u8, width: int, height: int, format: Pixel_Format) -> Texture {
+    start := common.profile_begin(.Texture_Upload)
+    defer common.profile_end(.Texture_Upload, start)
     ids: [1]u32
     gl.GenTextures(1, &ids[0])
     tex := ids[0]
@@ -1153,6 +1293,8 @@ _update_texture :: proc(handle: Texture, data: []u8, rect: common.Rect) -> bool 
 
     _, layout_fmt, channels := _texture_format(texture.format)
     if len(data) < width * height * channels do return false
+    start := common.profile_begin(.Texture_Upload)
+    defer common.profile_end(.Texture_Upload, start)
     gl.PixelStorei(gl.UNPACK_ALIGNMENT, 1)
     gl.BindTexture(gl.TEXTURE_2D, texture.id)
     gl.TexSubImage2D(gl.TEXTURE_2D, 0, i32(x), i32(y), i32(width), i32(height), layout_fmt, gl.UNSIGNED_BYTE, &data[0])
@@ -1286,6 +1428,45 @@ _read_pixels :: proc(target: Render_Target, allocator: runtime.Allocator) -> ([]
 }
 
 @(private="file")
+_read_pixels_rect :: proc(target: Render_Target, rect: common.Rect, dst: []u8) -> bool {
+    rx, ry := int(rect.x), int(rect.y)
+    rw, rh := int(rect.w), int(rect.h)
+    if rw <= 0 || rh <= 0 || len(dst) < rw * rh * 4 do return false
+
+    w, h := _bind_target(target)
+    from_screen := target == INVALID_RENDER_TARGET && _state.screen_target != INVALID_RENDER_TARGET
+    if from_screen {
+        dirty := _state.screen_dirty
+        _resolve_screen()
+        _state.screen_dirty = dirty
+        w, h = _state.swapchain_w, _state.swapchain_h
+        if _, _, _, _, ok := _encode_screen({0, 0, f32(w), f32(h)}); !ok do return false
+    }
+    if rx < 0 || ry < 0 || rx + rw > w || ry + rh > h do return false
+
+    if target == INVALID_RENDER_TARGET && !from_screen {
+        gl.BindFramebuffer(gl.FRAMEBUFFER, 0)
+        gl.ReadBuffer(gl.FRONT)
+    }
+    gl.PixelStorei(gl.PACK_ALIGNMENT, 1)
+    gl_y := h - (ry + rh)
+    gl.ReadPixels(i32(rx), i32(gl_y), i32(rw), i32(rh), gl.RGBA, gl.UNSIGNED_BYTE, raw_data(dst))
+    if target == INVALID_RENDER_TARGET && !from_screen do gl.ReadBuffer(gl.BACK)
+
+    // GL rows are bottom-up, flip them to top-left origin
+    row := rw * 4
+    tmp := make([]u8, row, context.temp_allocator)
+    for y in 0 ..< rh / 2 {
+        top := dst[y * row:][:row]
+        bot := dst[(rh - 1 - y) * row:][:row]
+        copy(tmp, top)
+        copy(top, bot)
+        copy(bot, tmp)
+    }
+    return true
+}
+
+@(private="file")
 _Clip_Slot :: enum { Quad, Glyph, Robin, MSDF, Effect }
 @(private="file")
 _CLIP_UNIFORMS := [MAX_CLIP_EDGES][4]cstring{
@@ -1318,53 +1499,38 @@ _apply_clip_edges :: proc(slot: _Clip_Slot, program: u32, target: Render_Target,
 _stencil_clear :: proc() {
     // the frame's clear may have left a scissor on, and the stencil must be cleared whole
     gl.Disable(gl.SCISSOR_TEST)
+    gl.StencilMask(0xff)
+    _state.stencil_depth = 0
     gl.ClearStencil(0)
     gl.Clear(gl.STENCIL_BUFFER_BIT)
 }
 
 @(private="file")
-_stencil_push_clip :: proc() {
-    _state.stencil_depth += 1
-    // one stencil bit per nesting depth
-    bit := u32(1) << u32(_state.stencil_depth)
-
-    width, height := _bind_target(_state.layer)
-    fullscreen := [4]Vertex{
-        {pos = {0, 0}},
-        {pos = {f32(width), 0}},
-        {pos = {f32(width), f32(height)}},
-        {pos = {0, f32(height)}},
+_stencil_restore :: proc() {
+    gl.ColorMask(true, true, true, true)
+    gl.StencilMask(0)
+    if _state.stencil_depth == 0 {
+        gl.StencilFunc(gl.ALWAYS, 0, 0)
+    } else {
+        ref := i32(min(_state.stencil_depth, 255))
+        gl.StencilFunc(gl.EQUAL, ref, 0xff)
     }
-    indices := [6]u32{0, 1, 2, 0, 2, 3}
+    gl.StencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
+}
 
+@(private="file")
+_stencil_push_clip :: proc() {
+    prev := i32(min(_state.stencil_depth, 254))
+    _state.stencil_depth += 1
     gl.ColorMask(false, false, false, false)
-    gl.StencilMask(bit)
-    gl.StencilFunc(gl.ALWAYS, 0, 0)
-    gl.StencilOp(gl.KEEP, gl.KEEP, gl.ZERO)
-    gl.Disable(gl.SCISSOR_TEST)
-    gl.UseProgram(_state.program)
-    gl.Uniform2f(_state.loc_resolution, f32(width), f32(height))
-    identity := common.Mat3X3_IDENTITY
-    gl.UniformMatrix3fv(_state.loc_transform, 1, false, &identity[0,0])
-    gl.Uniform1i(_state.loc_has_tex, 0)
-    gl.BindVertexArray(_state.vao)
-    gl.BindBuffer(gl.ARRAY_BUFFER, _state.vbo)
-    gl.BufferData(gl.ARRAY_BUFFER, size_of([4]Vertex), &fullscreen[0], gl.DYNAMIC_DRAW)
-    gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, _state.ibo)
-    gl.BufferData(gl.ELEMENT_ARRAY_BUFFER, size_of([6]u32), &indices[0], gl.DYNAMIC_DRAW)
-    gl.DrawElements(gl.TRIANGLES, 6, gl.UNSIGNED_INT, nil)
-
-    gl.StencilFunc(gl.ALWAYS, i32(bit), bit)
-    gl.StencilOp(gl.KEEP, gl.KEEP, gl.REPLACE)
+    gl.StencilMask(0xff)
+    gl.StencilFunc(gl.EQUAL, prev, 0xff)
+    gl.StencilOp(gl.KEEP, gl.KEEP, gl.INCR)
 }
 
 @(private="file")
 _stencil_use_clip :: proc() {
-    bit := u32(1) << u32(_state.stencil_depth)
-    gl.ColorMask(true, true, true, true)
-    gl.StencilMask(0)
-    gl.StencilFunc(gl.EQUAL, i32(bit), bit)
-    gl.StencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
+    _stencil_restore()
 }
 
 @(private="file")
@@ -1387,9 +1553,9 @@ _layer_begin :: proc(target: Render_Target) -> int {
 @(private="file")
 _layer_end :: proc(parent: Render_Target, token: int) {
     _state.layer = parent
-    _state.stencil_depth = token + 1
+    _state.stencil_depth = token
     _bind_target(parent)
-    _stencil_pop_clip()
+    _stencil_restore()
 }
 
 @(private="file")
@@ -1407,9 +1573,13 @@ _draw_effect :: proc(
 
     if r, ok := scissor.?; ok {
         y_bottom := i32(target_h) - i32(r.y) - i32(r.h)
-        if y_bottom < 0 do y_bottom = 0
+        sh := i32(r.h)
+        if y_bottom < 0 {
+            sh += y_bottom
+            y_bottom = 0
+        }
         gl.Enable(gl.SCISSOR_TEST)
-        gl.Scissor(i32(r.x), y_bottom, i32(r.w), i32(r.h))
+        gl.Scissor(i32(r.x), y_bottom, max(i32(r.w), 0), max(sh, 0))
     } else {
         gl.Disable(gl.SCISSOR_TEST)
     }
@@ -1437,10 +1607,10 @@ _draw_effect :: proc(
     indices := [6]u32{0, 1, 2, 0, 2, 3}
     gl.BindVertexArray(_state.vao)
     gl.BindBuffer(gl.ARRAY_BUFFER, _state.vbo)
-    _stream_buffer(gl.ARRAY_BUFFER, size_of(quad), &quad[0])
+    voff := _stream_ring(gl.ARRAY_BUFFER, &_state.vbo_ring, size_of(Vertex), size_of(quad), &quad[0])
     gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, _state.ibo)
-    _stream_buffer(gl.ELEMENT_ARRAY_BUFFER, size_of(indices), &indices[0])
-    gl.DrawElements(gl.TRIANGLES, 6, gl.UNSIGNED_INT, nil)
+    ioff := _stream_ring(gl.ELEMENT_ARRAY_BUFFER, &_state.ibo_ring, size_of(u32), size_of(indices), &indices[0])
+    gl.DrawElementsBaseVertex(gl.TRIANGLES, 6, gl.UNSIGNED_INT, rawptr(uintptr(ioff)), i32(voff / size_of(Vertex)))
     gl.Enable(gl.BLEND)
     _blend_over()
 }
@@ -1456,17 +1626,43 @@ _blend :: proc(mode: Blend_Mode) {
 }
 
 @(private="file")
-_stencil_pop_clip :: proc() {
-    if _state.stencil_depth > 0 do _state.stencil_depth -= 1
-    if _state.stencil_depth == 0 {
-        gl.StencilMask(0)
-        gl.StencilFunc(gl.ALWAYS, 0, 0)
-    } else {
-        bit := u32(1) << u32(_state.stencil_depth)
-        gl.StencilMask(0)
-        gl.StencilFunc(gl.EQUAL, i32(bit), bit)
+_stencil_pop_clip :: proc(bounds: Maybe(common.Rect) = nil) {
+    if _state.stencil_depth == 0 do return
+    was := i32(min(_state.stencil_depth, 255))
+    _state.stencil_depth -= 1
+
+    width, height := _bind_target(_state.layer)
+    r := bounds.? or_else common.Rect{0, 0, f32(width), f32(height)}
+    quad := [4]Vertex{
+        {pos = {r.x, r.y}},
+        {pos = {r.x + r.w, r.y}},
+        {pos = {r.x + r.w, r.y + r.h}},
+        {pos = {r.x, r.y + r.h}},
     }
-    gl.ColorMask(true, true, true, true)
+    indices := [6]u32{0, 1, 2, 0, 2, 3}
+
+    gl.ColorMask(false, false, false, false)
+    gl.StencilMask(0xff)
+    gl.StencilFunc(gl.EQUAL, was, 0xff)
+    gl.StencilOp(gl.KEEP, gl.KEEP, gl.DECR)
+    gl.Disable(gl.SCISSOR_TEST)
+    gl.UseProgram(_state.program)
+    edges := clip_edge_count
+    clip_edge_count = 0
+    _apply_clip_edges(.Quad, _state.program, _state.layer, height)
+    clip_edge_count = edges
+    gl.Uniform2f(_state.loc_resolution, f32(width), f32(height))
+    identity := common.Mat3X3_IDENTITY
+    gl.UniformMatrix3fv(_state.loc_transform, 1, false, &identity[0,0])
+    gl.Uniform1i(_state.loc_has_tex, 0)
+    gl.BindVertexArray(_state.vao)
+    gl.BindBuffer(gl.ARRAY_BUFFER, _state.vbo)
+    voff := _stream_ring(gl.ARRAY_BUFFER, &_state.vbo_ring, size_of(Vertex), size_of([4]Vertex), &quad[0])
+    gl.BindBuffer(gl.ELEMENT_ARRAY_BUFFER, _state.ibo)
+    ioff := _stream_ring(gl.ELEMENT_ARRAY_BUFFER, &_state.ibo_ring, size_of(u32), size_of([6]u32), &indices[0])
+    gl.DrawElementsBaseVertex(gl.TRIANGLES, 6, gl.UNSIGNED_INT, rawptr(uintptr(ioff)), i32(voff / size_of(Vertex)))
+
+    _stencil_restore()
 }
 
 @(private="file")
@@ -1511,6 +1707,7 @@ _texture_format :: proc(format: Pixel_Format) -> (internal, layout: u32, channel
     case .BGRA8: return gl.RGBA8, gl.BGRA, 4
     case .R8:    return gl.R8, gl.RED, 1
     case .A8:    return gl.R8, gl.RED, 1
+    case .RG8:   return gl.RG8, gl.RG, 2
     }
     return gl.RGBA8, gl.RGBA, 4
 }
@@ -1528,10 +1725,13 @@ RENDERER_GL :: Renderer {
     present               = _present,
     draw                  = _draw,
     draw_mesh             = _draw_mesh,
+    destroy_mesh          = _destroy_mesh,
     draw_glyphs           = _draw_glyphs,
     draw_glyph_mesh       = _draw_glyph_mesh,
+    draw_robin            = _draw_robin,
     draw_robin_mesh       = _draw_robin_mesh,
     draw_msdf_mesh        = _draw_msdf_mesh,
+    destroy_glyph_mesh    = _destroy_glyph_mesh,
     create_texture        = _create_texture,
     destroy_texture       = _destroy_texture,
     update_texture        = _update_texture,
@@ -1543,6 +1743,7 @@ RENDERER_GL :: Renderer {
     resize                = _resize,
     swapchain_size        = _swapchain_size,
     read_pixels           = _read_pixels,
+    read_pixels_rect      = _read_pixels_rect,
     stencil_clear         = _stencil_clear,
     stencil_push_clip     = _stencil_push_clip,
     stencil_use_clip      = _stencil_use_clip,
@@ -1550,6 +1751,68 @@ RENDERER_GL :: Renderer {
     layer_begin           = _layer_begin,
     layer_end             = _layer_end,
     draw_effect           = _draw_effect,
+    supports_format       = _supports_format,
+    bind_aux_texture      = _bind_aux_texture,
+}
+
+@(private="file")
+AUX_TEXTURE_UNIT :: 1
+
+@(private="file")
+_supports_format :: proc(format: Pixel_Format) -> bool {
+    return true
+}
+
+@(private="file")
+_bind_aux_texture :: proc(texture: Texture) {
+    i := int(texture) - 1
+    if texture == INVALID_TEXTURE || i < 0 || i >= len(_state.textures) || _state.textures[i].id == 0 do return
+    gl.ActiveTexture(gl.TEXTURE0 + AUX_TEXTURE_UNIT)
+    gl.BindTexture(gl.TEXTURE_2D, _state.textures[i].id)
+    gl.ActiveTexture(gl.TEXTURE0)
+}
+
+@(private = "file")
+_store_mesh :: proc(list: ^[dynamic]GL_Glyph_Mesh, free_list: ^[dynamic]u32, gm: GL_Glyph_Mesh) -> u32 {
+    if len(free_list) > 0 {
+        idx := pop(free_list)
+        list[int(idx) - 1] = gm
+        return idx
+    }
+    append(list, gm)
+    return u32(len(list))
+}
+
+@(private = "file")
+_destroy_mesh_entry :: proc(list: ^[dynamic]GL_Glyph_Mesh, free_list: ^[dynamic]u32, idx: u32) {
+    if _state == nil || idx == 0 do return
+    i := int(idx) - 1
+    if i < 0 || i >= len(list) do return
+    m := &list[i]
+    if m.vao != 0 {
+        ids := [1]u32{m.vao}
+        gl.DeleteVertexArrays(1, &ids[0])
+    }
+    if m.vbo != 0 || m.ibo != 0 {
+        ids := [2]u32{m.vbo, m.ibo}
+        gl.DeleteBuffers(2, &ids[0])
+    }
+    m^ = {}
+    append(free_list, idx)
+}
+
+@(private = "file")
+_destroy_mesh :: proc(mesh: ^Mesh) {
+    if mesh == nil || mesh.idx == 0 do return
+    _destroy_mesh_entry(&_state.meshes, &_state.free_meshes, mesh.idx)
+    mesh^ = {}
+}
+
+@(private = "file")
+_destroy_glyph_mesh :: proc(mesh: ^Glyph_Mesh) {
+    if mesh == nil || mesh.idx == 0 do return
+    _destroy_mesh_entry(&_state.glyph_meshes, &_state.free_glyph_meshes, mesh.idx)
+    mesh^ = {}
 }
 
 @(private = "file")
