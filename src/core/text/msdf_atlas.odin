@@ -269,7 +269,7 @@ msdf_glyph :: proc(face: ^Face, gid: u32, embold: f32 = 0) -> (MSDF_Glyph, bool)
     // Atlas borders sample the gutter outside MSDF_PADDING.
     _msdf_x = at_x + w + MSDF_GUTTER
     _msdf_y = at_y
-    _msdf_row_h = max(row_h, h)
+    _msdf_row_h = max(row_h, h + MSDF_GUTTER)
     _msdf_version += 1
     return out, true
 }

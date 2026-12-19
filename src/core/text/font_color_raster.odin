@@ -216,7 +216,7 @@ color_bitmap_cached :: proc(f: ^Face, gid: u32, px_per_em: f32) -> (Color_Bitmap
     // Cap raster size and scale larger glyphs.
     size := min(px_per_em, COLOR_BITMAP_MAX_PX)
     key := _Bitmap_Key{f, gid, u16(math.ceil(size))}
-    if bm, ok := _bitmaps[key]; ok do return bm, bm.pixels != nil
+    if bm, ok := _bitmaps[key]; ok do return bm, bm.image != nil
 
     bm, ok := color_bitmap(f, gid, f32(key.size))
     if !ok {
@@ -225,11 +225,23 @@ color_bitmap_cached :: proc(f: ^Face, gid: u32, px_per_em: f32) -> (Color_Bitmap
         return {}, false
     }
     img := new(render.Image)
-    img^ = render.Image {
-        data   = bm.pixels,
-        w      = u32(bm.width),
-        h      = u32(bm.height),
-        format = .RGBA8,
+    when render.RENDERER_NAME != "nil" {
+        tex := render.RENDERER.create_texture(bm.pixels, bm.width, bm.height, .RGBA8)
+        delete(bm.pixels)
+        bm.pixels = nil
+        img^ = render.Image {
+            texture = tex,
+            w       = u32(bm.width),
+            h       = u32(bm.height),
+            format  = .RGBA8,
+        }
+    } else {
+        img^ = render.Image {
+            data   = bm.pixels,
+            w      = u32(bm.width),
+            h      = u32(bm.height),
+            format = .RGBA8,
+        }
     }
     bm.image = img
     _bitmaps[key] = bm

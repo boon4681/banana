@@ -1,4 +1,4 @@
-#+build js, freebsd, openbsd, netbsd
+#+build freebsd, openbsd, netbsd
 package text
 
 @(private)

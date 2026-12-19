@@ -1,5 +1,6 @@
 package text
 
+import "base:intrinsics"
 import "core:c"
 import "core:slice"
 import "core:strings"
@@ -30,7 +31,8 @@ NAME_ID_TYPOGRAPHIC_FAMILY :: 16
 @(private) SYNTHETIC_BOLD_SPAN :: 300.0
 
 Face :: struct {
-    data:          []u8, // owned copy of the font file
+    data:          []u8, // font file bytes (owned when owns_data is true)
+    owns_data:     bool,
     // Preserved when an MSDF bundle is written, so a TTC face can be restored
     // exactly rather than assuming its first face.
     source_index:  int,
@@ -69,6 +71,18 @@ Font_Set :: struct {
     // Cached platform fallback for an uncovered run.
     on_missing: proc(set: ^Font_Set, r: rune, script: u32) -> ^Face,
     resolved:   map[Fallback_Key]^Face,
+    resolved_revision: u64,
+}
+
+@(private = "file")
+_fallback_revision: u64
+
+fallback_revision :: proc "contextless" () -> u64 {
+    return intrinsics.atomic_load(&_fallback_revision)
+}
+
+fallback_arrived :: proc "contextless" () {
+    intrinsics.atomic_add(&_fallback_revision, 1)
 }
 
 Fallback_Key :: struct {
@@ -105,10 +119,12 @@ when ODIN_OS == .JS {
     load_font :: proc {
         _native_load_font
     }
+
+    js_font_fallback :: proc(enabled: bool) {}
 }
 
-set_register :: proc(set: ^Font_Set, data: []u8, index := 0, family := "") -> ^Face {
-    f := _face_create(data, index)
+set_register :: proc(set: ^Font_Set, data: []u8, index := 0, family := "", clone := true) -> ^Face {
+    f := _face_create(data, index, clone = clone)
     if f == nil do return nil
     f.source_index = index
     if family != "" {
@@ -120,14 +136,36 @@ set_register :: proc(set: ^Font_Set, data: []u8, index := 0, family := "") -> ^F
 }
 
 @(private)
-_face_create :: proc(data: []u8, index: int) -> ^Face {
+_set_register_owned :: proc(set: ^Font_Set, data: []u8, index := 0, family := "") -> ^Face {
+    f := _face_create(data, index, clone = false, owns_data = true)
+    if f == nil {
+        delete(data)
+        return nil
+    }
+    f.source_index = index
+    if family != "" {
+        delete(f.family)
+        f.family = strings.clone(family)
+    }
+    append(&set.faces, f)
+    return f
+}
+
+@(private)
+_face_create :: proc(data: []u8, index: int, clone := true, owns_data := false) -> ^Face {
     off := stbtt.GetFontOffsetForIndex(raw_data(data), c.int(index))
     if off < 0 do return nil
 
     f := new(Face)
-    f.data = slice.clone(data)
+    if clone {
+        f.data = slice.clone(data)
+        f.owns_data = true
+    } else {
+        f.data = data
+        f.owns_data = owns_data
+    }
     if !stbtt.InitFont(&f.info, raw_data(f.data), off) {
-        delete(f.data)
+        if f.owns_data do delete(f.data)
         free(f)
         return nil
     }
@@ -168,7 +206,7 @@ _name_family :: proc(f: ^Face) -> string {
     if !ok1 || !ok2 do return ""
 
     best_off, best_len: u32
-    best_id := max(u16)
+    best_id: u16 = 0
     for i in 0 ..< u32(count) {
         rec := 6 + i * 12
         plat, k1 := be16(data, rec, n)
@@ -180,7 +218,7 @@ _name_family :: proc(f: ^Face) -> string {
         if name_id != NAME_ID_FAMILY && name_id != NAME_ID_TYPOGRAPHIC_FAMILY do continue
         // Windows/Unicode BMP encodings are UTF-16BE; skip Mac Roman entries.
         if !(plat == 3 && (enc == 1 || enc == 0)) && plat != 0 do continue
-        if name_id < best_id || (name_id == best_id && best_len == 0) {
+        if name_id > best_id || (name_id == best_id && best_len == 0) {
             best_id = name_id
             best_off = u32(str_off) + u32(soff)
             best_len = u32(slen)
@@ -349,7 +387,7 @@ set_destroy :: proc(set: ^Font_Set) {
         HB.font_destroy(f.hb)
         HB.face_destroy(f.hb_face)
         HB.blob_destroy(f.blob)
-        delete(f.data)
+        if f.owns_data do delete(f.data)
         free(f)
     }
     delete(set.faces)
@@ -375,6 +413,14 @@ _ensure_primary :: proc(set: ^Font_Set) -> ^Face {
 // Cache platform faces in the fallback chain.
 @(private)
 _fallback_lookup :: proc(set: ^Font_Set, r: rune, script: u32) -> ^Face {
+    if revision := fallback_revision(); set.resolved_revision != revision {
+        set.resolved_revision = revision
+        misses := make([dynamic]Fallback_Key, context.temp_allocator)
+        for missed, face in set.resolved {
+            if face == nil do append(&misses, missed)
+        }
+        for missed in misses do delete_key(&set.resolved, missed)
+    }
     key := Fallback_Key{r, script}
     if f, ok := set.resolved[key]; ok do return f
     f: ^Face
