@@ -182,3 +182,43 @@ pointer_events_auto_is_the_default :: proc(t: ^testing.T) {
     invalidate()
     testing.expect_value(t, hit_test(root, 10, 10), cast(^node.BaseNode)root)
 }
+
+@(test)
+absolute_sibling_stays_over_an_earlier_transformed_node :: proc(t: ^testing.T) {
+    root := build(0, 0, 200, 200)
+    defer root->free()
+    area := build(0, 0, 200, 200)
+    beat := build(0, 0, 100, 100)
+    nav := build(0, 0, 200, 50)
+    root->add(area)
+    area->add(beat)
+    root->add(nav)
+    nav->style()->set_position(.Absolute)
+
+    invalidate()
+    testing.expect_value(t, hit_test(root, 20, 20), cast(^node.BaseNode)nav)
+
+    // a transform make beat a stacking context, it still comes before nav in tree order
+    beat->style()->set_scale_x(1.05)->set_scale_y(1.05)
+    invalidate()
+    testing.expect_value(t, hit_test(root, 20, 20), cast(^node.BaseNode)nav)
+    testing.expect_value(t, hit_test(root, 20, 80), cast(^node.BaseNode)beat)
+}
+
+@(test)
+z_index_inside_an_absolute_node_is_not_trapped_by_it :: proc(t: ^testing.T) {
+    root := build(0, 0, 200, 200)
+    defer root->free()
+    menu := build(0, 0, 100, 100)
+    popup := build(0, 0, 100, 100)
+    later := build(0, 0, 100, 100)
+    root->add(menu)
+    menu->add(popup)
+    root->add(later)
+    menu->style()->set_position(.Absolute)
+    later->style()->set_position(.Absolute)
+    popup.z_index = 1
+
+    invalidate()
+    testing.expect_value(t, hit_test(root, 20, 20), cast(^node.BaseNode)popup)
+}

@@ -25,7 +25,7 @@ invalidate :: proc() {
 }
 
 hit_test :: proc(root: ^Node, x, y: f32, opts := Hit_Options{}) -> ^Node {
-    if root == nil || root.freed do return nil
+    if root == nil || root.freed || node.is_hidden(root) do return nil
     start := common.profile_begin(.Hit_Test)
     if !_cache_valid || _cache_root != root {
         _cache = paint.build(root)
@@ -40,7 +40,7 @@ hit_test :: proc(root: ^Node, x, y: f32, opts := Hit_Options{}) -> ^Node {
 @(private)
 hit_ctx :: proc(ctx: ^paint.Stacking_Context, x, y: f32, opts: Hit_Options) -> ^Node {
     n := ctx.node
-    if n == opts.skip do return nil
+    if n == nil || n.freed || node.is_hidden(n) || n == opts.skip do return nil
     for a in ctx.clips {
         if !transformed_clip_contains(a, ctx.clip_inverse, ctx.clip_invertible, x, y) do return nil
     }
@@ -61,7 +61,7 @@ hit_ctx :: proc(ctx: ^paint.Stacking_Context, x, y: f32, opts: Hit_Options) -> ^
 @(private)
 hit_flow :: proc(n: ^Node, inverse: common.Mat3x3, invertible: bool, x, y: f32, opts: Hit_Options) -> ^Node {
     #reverse for c in n.children {
-        if c.freed || node.is_hidden(c) || c == opts.skip || paint.is_stacking_context(c) do continue
+        if c.freed || node.is_hidden(c) || c == opts.skip || paint.paints_as_layer(c) do continue
         if c.clip_mode == .None || transformed_clip_contains(c, inverse, invertible, x, y) {
             if hit := hit_flow(c, inverse, invertible, x, y, opts); hit != nil do return hit
         }
