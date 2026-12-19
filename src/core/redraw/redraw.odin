@@ -174,7 +174,7 @@ begin_paint :: proc() {
     s := _current
     if s == nil do return
     _check_begin(s)
-    asked := intrinsics.atomic_load(&s.requested)
+    asked := intrinsics.atomic_exchange(&s.requested, false)
     s.paint_full = !s.partial || s.mode == .Continuous || CHECK || s.full || asked || !s.boxed
     // A pixel either side: an antialiased edge reaches half a pixel past its shape.
     pad := 1 / (s.scale if s.scale > 0 else 1)
@@ -194,7 +194,6 @@ end_paint :: proc() {
     s.full = s.again
     s.boxed = false
     s.again = false
-    intrinsics.atomic_store(&s.requested, false)
     s.stats.painted += 1
     if !s.paint_full do s.stats.partial += 1
     s.stats.paint_cost = time.tick_diff(s.paint_start, now)
