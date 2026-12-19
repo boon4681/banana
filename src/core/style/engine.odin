@@ -29,6 +29,8 @@ create :: proc(tree: Tree_API, allocator := context.allocator) -> ^Engine {
     append(&e.filters, Filter{})
     e.next_sheet = 1
     e.dirty = true
+    e.sheets_dirty = true
+    e.tree_dirty = true
     e.environment.root_font_size = 16
     return e
 }
@@ -38,6 +40,10 @@ free_record :: proc(node: Record) {
     free_motion(node.inline_motion)
     free_custom(node.inline_custom)
     delete(node.custom)
+    delete(node.sheet_custom_winning)
+    delete(node.sheet_custom_tiers)
+    for pseudo in node.sheet_winning_pseudo { free(pseudo) }
+    free(node.sheet_winners)
     for style in node.pseudo { free(style) }
     for playback in node.animations { free_playback(playback) }
     delete(node.animations)
@@ -68,6 +74,7 @@ destroy :: proc(e: ^Engine) {
     delete(e.sheets); delete(e.nodes); delete(e.changes); delete(e.families)
     delete(e.expressions); delete(e.transforms); delete(e.custom_names); delete(e.events)
     delete(e.node_lookup)
+    delete(e.order)
     free(e)
 }
 @(private)
@@ -113,7 +120,15 @@ shadows :: proc(e: ^Engine, v: Value) -> []Shadow {
 @(private)
 intern_gradient :: proc(e: ^Engine, g: Gradient) -> f32 {
     search: for known, i in e.gradients {
-        if known.kind != g.kind || known.angle != g.angle || len(known.stops) != len(g.stops) { continue }
+        if known.kind != g.kind || known.shape != g.shape || known.extent != g.extent || known.corner != g.corner || known.angle != g.angle {
+            continue
+        }
+        if known.size_px != g.size_px || known.size_percent != g.size_percent {
+            continue
+        }
+        if known.center_px != g.center_px || known.center_percent != g.center_percent || len(known.stops) != len(g.stops) {
+            continue
+        }
         for stop, j in g.stops { if known.stops[j] != stop { continue search } }
         return f32(i)
     }
@@ -185,7 +200,7 @@ validate :: proc(desc: Stylesheet_Desc, options: Sheet_Options) -> Error {
     defaults := options.origin == .Defaults
     for rule in desc.rules {
         for condition in rule.conditions {
-            if int(condition.feature) < 0 || int(condition.feature) > 6 || !finite(condition.value) || condition.value < 0 { return .Invalid_Declaration }
+            if int(condition.feature) < 0 || int(condition.feature) > 7 || !finite(condition.value) || condition.value < 0 { return .Invalid_Declaration }
         }
         if len(rule.selectors) == 0 { return .Invalid_Selector }
         for selector in rule.selectors { if !valid_selector(selector) { return .Invalid_Selector } }
@@ -236,13 +251,58 @@ font_faces :: proc(e: ^Engine, allocator := context.temp_allocator) -> []Font_Fa
     for sheet in e.sheets { append(&faces, ..sheet.desc.font_faces) }
     return faces[:]
 }
+@(private)
+scan_selector_flags :: proc(sel: Selector, has_empty, has_rel, has_has_or_sib: ^bool) {
+    for step in sel.steps {
+        if step.next == .Adjacent_Sibling || step.next == .General_Sibling {
+            has_rel^ = true
+            has_has_or_sib^ = true
+        }
+        for test in step.tests {
+            #partial switch test.kind {
+            case .Empty:
+                has_empty^ = true
+                has_rel^ = true
+            case .Has:
+                has_rel^ = true
+                has_has_or_sib^ = true
+                for nested in test.selectors {
+                    scan_selector_flags(nested, has_empty, has_rel, has_has_or_sib)
+                }
+            case .First_Child, .Last_Child, .Only_Child,
+                 .First_Of_Type, .Last_Of_Type, .Only_Of_Type,
+                 .Nth_Child, .Nth_Last_Child, .Nth_Of_Type, .Nth_Last_Of_Type:
+                has_rel^ = true
+            case .Is, .Where:
+                for nested in test.selectors {
+                    scan_selector_flags(nested, has_empty, has_rel, has_has_or_sib)
+                }
+            }
+        }
+    }
+}
+@(private)
+refresh_selector_flags :: proc(e: ^Engine) {
+    has_empty, has_rel, has_has_or_sib := false, false, false
+    for sheet in e.sheets {
+        for rule in sheet.desc.rules {
+            for sel in rule.selectors {
+                scan_selector_flags(sel, &has_empty, &has_rel, &has_has_or_sib)
+            }
+        }
+    }
+    e.has_empty_selector = has_empty
+    e.has_relational_selector = has_rel
+    e.has_has_or_sibling = has_has_or_sib
+}
 add_stylesheet :: proc(e: ^Engine, desc: Stylesheet_Desc, options := Sheet_Options{origin = .Author}) -> (Sheet_Id, Error) {
     if err := validate(desc, options); err != .None { return 0, err }
     if err := validate_callbacks(e, desc); err != .None { return 0, err }
     context.allocator = e.allocator
     id := Sheet_Id(e.next_sheet); e.next_sheet += 1
     append(&e.sheets, Sheet{id, clone_sheet(e, desc), options})
-    e.dirty = true
+    refresh_selector_flags(e)
+    e.dirty = true; e.sheets_dirty = true
     return id, .None
 }
 replace_stylesheet :: proc(e: ^Engine, id: Sheet_Id, desc: Stylesheet_Desc) -> Error {
@@ -254,7 +314,8 @@ replace_stylesheet :: proc(e: ^Engine, id: Sheet_Id, desc: Stylesheet_Desc) -> E
         replacement := clone_sheet(e, desc)
         free_sheet(sheet.desc)
         sheet.desc = replacement
-        e.dirty = true
+        refresh_selector_flags(e)
+        e.dirty = true; e.sheets_dirty = true
         return .None
     }
     return .Unknown_Sheet
@@ -265,7 +326,8 @@ remove_stylesheet :: proc(e: ^Engine, id: Sheet_Id) -> Error {
         if sheet.id != id { continue }
         free_sheet(sheet.desc)
         ordered_remove(&e.sheets, i)
-        e.dirty = true
+        refresh_selector_flags(e)
+        e.dirty = true; e.sheets_dirty = true
         return .None
     }
     return .Unknown_Sheet
@@ -280,7 +342,9 @@ attach_node :: proc(e: ^Engine, id: Node_Id) -> Error {
     if node_index(e, id) >= 0 { return .None }
     context.allocator = e.allocator
     e.node_lookup[id] = len(e.nodes)
-    append(&e.nodes, Record{id = id}); e.dirty = true
+    append(&e.nodes, Record{id = id})
+    e.dirty = true; e.tree_dirty = true
+    if e.has_relational_selector { e.sheets_dirty = true }
     return .None
 }
 detach_node :: proc(e: ^Engine, id: Node_Id) -> Error {
@@ -288,7 +352,9 @@ detach_node :: proc(e: ^Engine, id: Node_Id) -> Error {
     if i < 0 { return .Unknown_Node }
     context.allocator = e.allocator
     free_record(e.nodes[i])
-    ordered_remove(&e.nodes, i); e.dirty = true
+    ordered_remove(&e.nodes, i)
+    e.dirty = true; e.tree_dirty = true
+    if e.has_relational_selector { e.sheets_dirty = true }
     delete_key(&e.node_lookup, id)
     for j in i..<len(e.nodes) { e.node_lookup[e.nodes[j].id] = j }
     return .None
@@ -300,16 +366,43 @@ set_inline :: proc(e: ^Engine, id: Node_Id, declarations: []Declaration) -> Erro
     context.allocator = e.allocator
     replacement := clone_declarations(e, declarations)
     free_declarations(e.nodes[i].inline)
-    e.nodes[i].inline = replacement; e.dirty = true
+    e.nodes[i].inline = replacement; e.nodes[i].inline_dirty = true; e.dirty = true
     return .None
 }
 clear_inline :: proc(e: ^Engine, id: Node_Id) -> Error { return set_inline(e, id, nil) }
 // tell the engine this node changed, next update restyle it
-changed :: proc(e: ^Engine, id: Node_Id) { e.dirty = true } // restyle the whole tree on purpose cuz :has and sibling selectors can hit other nodes
+changed :: proc(e: ^Engine, id: Node_Id) {
+    if e.has_has_or_sibling {
+        e.dirty = true; e.sheets_dirty = true; e.tree_dirty = true
+        return
+    }
+    if i := node_index(e, id); i >= 0 {
+        e.nodes[i].sheet_cached = false
+        e.nodes[i].reparented = true
+        e.dirty = true
+        return
+    }
+    e.dirty = true; e.sheets_dirty = true; e.tree_dirty = true
+}
 classes_changed :: changed
 attribute_changed :: changed
 states_changed :: changed
-children_changed :: changed
+children_changed :: proc(e: ^Engine, id: Node_Id) {
+    if e.has_relational_selector {
+        e.dirty = true; e.sheets_dirty = true; e.tree_dirty = true
+        return
+    }
+    if i := node_index(e, id); i >= 0 {
+        e.nodes[i].sheet_cached = false
+        e.nodes[i].reparented = true
+    }
+    e.dirty = true
+    e.tree_dirty = true
+}
+text_changed :: proc(e: ^Engine, id: Node_Id) {
+    if !e.has_empty_selector { return }
+    changed(e, id)
+}
 
 @(private)
 Rank :: struct { tier: int, spec: Specificity, order: i64, sheet: Sheet_Id, rule, declaration: int }
@@ -324,24 +417,31 @@ wins :: proc(a, b: Rank) -> bool {
 }
 // compute target.pending from the winning declarations
 // for a pseudo-element, target is a temporary record and parent is the element it belong to
-@(private)
+@(private = "file")
+_prop_order: [len(Property)]Property
+
+@(init, private = "file")
+_init_prop_order :: proc "contextless" () {
+    _prop_order[0], _prop_order[1], _prop_order[2] = .Font_Family, .Font_Weight, .Font_Size
+    count := 3
+    for p in Property {
+        if p == .Font_Family || p == .Font_Weight || p == .Font_Size { continue }
+        _prop_order[count] = p
+        count += 1
+    }
+}
+
+@(private, optimization_mode="favor_size")
 compute_values :: proc(e: ^Engine, target, parent: ^Record, winning: ^[Property]^Declaration) {
     target.inherited_properties = {}
     target.relative = {}
     target.current_color = {}
+    target.active_props = {}
     c := Context{e = e, node = target, parent = parent, scope = target}
-    // font go first cuz ex and ch need the family and weight, and every relative length need the size
-    order: [len(Property)]Property
-    order[0], order[1], order[2] = .Font_Family, .Font_Weight, .Font_Size
-    count := 3
-    for p in Property {
-        if p == .Font_Family || p == .Font_Weight || p == .Font_Size { continue }
-        order[count] = p
-        count += 1
-    }
-    for p in order {
+    for p in _prop_order {
         v := keyword(.Unset)
         if d := winning[p]; d != nil {
+            target.active_props += {p}
             if resolved, ok := resolve(c, p, d^); ok && (!substituted(d^) && len(d.vars) == 0 || valid_value(p, resolved)) {
                 v = resolved
                 if v.kind == .Length && (substituted(d^) || d.value.unit != .Px) { target.relative += {p} }
@@ -370,7 +470,109 @@ compute_values :: proc(e: ^Engine, target, parent: ^Record, winning: ^[Property]
     if target.pending[.Overflow_X].keyword == .Visible && target.pending[.Overflow_Y].keyword != .Visible { target.pending[.Overflow_X] = keyword(.Auto) }
     if target.pending[.Overflow_Y].keyword == .Visible && target.pending[.Overflow_X].keyword != .Visible { target.pending[.Overflow_Y] = keyword(.Auto) }
 }
-@(private)
+
+// Fast partial compute_values when only a known subset of properties (winning + previously active) could have changed.
+@(private = "file", optimization_mode="favor_size")
+compute_values_subset :: proc(e: ^Engine, target, parent: ^Record, winning: ^[Property]^Declaration, subset: Property_Set) -> Property_Set {
+    c := Context{e = e, node = target, parent = parent, scope = target}
+    changed: Property_Set
+    font_changed := false
+    color_changed := false
+    border_touched := false
+    overflow_touched := false
+
+    eval_prop :: proc(e: ^Engine, c: Context, target, parent: ^Record, winning: ^[Property]^Declaration, p: Property) -> bool {
+        prev := target.pending[p]
+        v := keyword(.Unset)
+        target.relative -= {p}
+        target.inherited_properties -= {p}
+        target.current_color -= {p}
+        if d := winning[p]; d != nil {
+            target.active_props += {p}
+            if resolved, ok := resolve(c, p, d^); ok && (!substituted(d^) && len(d.vars) == 0 || valid_value(p, resolved)) {
+                v = resolved
+                if v.kind == .Length && (substituted(d^) || d.value.unit != .Px) { target.relative += {p} }
+            }
+        } else {
+            target.active_props -= {p}
+        }
+        if v.kind == .Keyword && (v.keyword == .Initial || v.keyword == .Inherit || v.keyword == .Unset) {
+            inherit := v.keyword == .Inherit || (v.keyword == .Unset && inherited(p))
+            v = parent.pending[p] if inherit && parent != nil else initial(p)
+            if inherit && parent != nil { target.inherited_properties += {p} }
+            else if p == .Font_Size { v = length(e.environment.root_font_size) }
+        }
+        if p == .Opacity { v.number = clamp(v.number, 0, 1) }
+        if p == .Color && v.kind == .Keyword {
+            v = parent.pending[.Color] if parent != nil else initial(.Color)
+            if parent != nil { target.inherited_properties += {.Color} }
+        } else if p != .Color && is_color(p) && v.kind == .Keyword {
+            target.current_color += {p}
+            v = target.pending[.Color]
+        }
+        target.pending[p] = v
+        return prev != v
+    }
+
+    for p in ([3]Property{.Font_Family, .Font_Weight, .Font_Size}) {
+        if p in subset {
+            if eval_prop(e, c, target, parent, winning, p) {
+                changed += {p}
+                font_changed = true
+            }
+        }
+    }
+    if .Color in subset {
+        if eval_prop(e, c, target, parent, winning, .Color) {
+            changed += {.Color}
+            color_changed = true
+        }
+    }
+    work := subset - {.Font_Family, .Font_Weight, .Font_Size, .Color}
+    if font_changed { work += target.relative }
+    if (work & {.Border_Top_Style, .Border_Right_Style, .Border_Bottom_Style, .Border_Left_Style}) != {} {
+        work += {.Border_Top_Width, .Border_Right_Width, .Border_Bottom_Width, .Border_Left_Width}
+    }
+    if .Overflow_X in work || .Overflow_Y in work {
+        work += {.Overflow_X, .Overflow_Y}
+    }
+    for p in work {
+        if eval_prop(e, c, target, parent, winning, p) {
+            changed += {p}
+        }
+        if (p >= .Border_Top_Width && p <= .Border_Left_Width) || (p >= .Border_Top_Style && p <= .Border_Left_Style) {
+            border_touched = true
+        }
+        if p == .Overflow_X || p == .Overflow_Y {
+            overflow_touched = true
+        }
+    }
+    if color_changed {
+        for p in target.current_color {
+            if target.pending[p] != target.pending[.Color] {
+                target.pending[p] = target.pending[.Color]
+                changed += {p}
+            }
+        }
+    }
+    if border_touched {
+        b_prev := [4]Value{target.pending[.Border_Top_Width], target.pending[.Border_Right_Width], target.pending[.Border_Bottom_Width], target.pending[.Border_Left_Width]}
+        used_borders(&target.pending)
+        b_props := [4]Property{.Border_Top_Width, .Border_Right_Width, .Border_Bottom_Width, .Border_Left_Width}
+        for bp, bi in b_props {
+            if target.pending[bp] != b_prev[bi] { changed += {bp} }
+        }
+    }
+    if overflow_touched {
+        ox_prev, oy_prev := target.pending[.Overflow_X], target.pending[.Overflow_Y]
+        if target.pending[.Overflow_X].keyword == .Visible && target.pending[.Overflow_Y].keyword != .Visible { target.pending[.Overflow_X] = keyword(.Auto) }
+        if target.pending[.Overflow_Y].keyword == .Visible && target.pending[.Overflow_X].keyword != .Visible { target.pending[.Overflow_Y] = keyword(.Auto) }
+        if target.pending[.Overflow_X] != ox_prev { changed += {.Overflow_X} }
+        if target.pending[.Overflow_Y] != oy_prev { changed += {.Overflow_Y} }
+    }
+    return changed
+}
+@(private, optimization_mode="favor_size")
 compute :: proc(e: ^Engine, i: int) -> Error {
     node := &e.nodes[i]
     if node.visit == 2 { return .None }
@@ -384,13 +586,155 @@ compute :: proc(e: ^Engine, i: int) -> Error {
         if err := compute(e, pi); err != .None { return err }
         parent = &e.nodes[pi]
     }
-    ranks: [Pseudo_Element][Property]Rank
-    winning: [Pseudo_Element][Property]^Declaration
+    if parent_id != node.last_parent {
+        node.last_parent = parent_id
+        node.sheet_cached = false
+        node.reparented = true
+    }
+    if parent != nil && parent.reparented {
+        node.sheet_cached = false
+        node.reparented = true
+    }
+    if !e.sheets_dirty && node.sheet_cached {
+        parent_inherited := parent != nil && (parent.changed & node.inherited_properties) != {}
+        parent_custom := parent != nil && parent.custom_changed
+        if !node.inline_dirty && node.initialized && !parent_inherited {
+            if !parent_custom {
+                node.changed = {}
+                node.pseudo_changed = false
+                node.custom_changed = false
+                node.visit = 2
+                return .None
+            }
+            if !node.uses_vars && len(node.inline) == 0 && len(node.inline_custom) == 0 {
+                names := len(e.custom_names)
+                if len(node.custom) != names {
+                    delete(node.custom)
+                    node.custom = make([]Custom_Ref, names)
+                }
+                for &ref, index in node.custom { ref = parent.custom[index] if index < len(parent.custom) else Custom_Ref{} }
+                node.changed = {}
+                node.pseudo_changed = false
+                node.custom_changed = true
+                node.visit = 2
+                return .None
+            }
+        }
+        names := len(e.custom_names)
+        if len(node.custom) != names {
+            delete(node.custom)
+            node.custom = make([]Custom_Ref, names)
+        }
+        for &ref, index in node.custom { ref = parent.custom[index] if parent != nil && index < len(parent.custom) else Custom_Ref{} }
+
+        styled := node.sheet_styled
+        node.motion_winners = node.sheet_motion_winners
+        motion_tiers := node.sheet_motion_tiers
+
+        for d, di in node.inline_motion {
+            tier := u8(4 if d.important else 2)
+            if motion_tiers[d.property] == 0xff || tier >= motion_tiers[d.property] {
+                motion_tiers[d.property] = tier
+                node.motion_winners[d.property] = {found = true, declaration = i32(di), important = d.important, inline_style = true}
+            }
+        }
+        if names > 0 {
+            custom_winning := make([]^Declaration, names, context.temp_allocator)
+            custom_tiers := make([]u8, names, context.temp_allocator)
+            for idx in 0 ..< names {
+                if idx < len(node.sheet_custom_winning) {
+                    custom_winning[idx] = node.sheet_custom_winning[idx]
+                    custom_tiers[idx] = node.sheet_custom_tiers[idx]
+                } else {
+                    custom_tiers[idx] = 0xff
+                }
+            }
+            for d, di in node.inline_custom {
+                tier := u8(4 if d.declaration.important else 2)
+                index := e.custom_names[d.name]
+                if custom_tiers[index] == 0xff || tier >= custom_tiers[index] {
+                    custom_tiers[index] = tier
+                    custom_winning[index] = &node.inline_custom[di].declaration
+                }
+            }
+            for d, index in custom_winning {
+                if d == nil { continue }
+                wide := d.variable == "" && d.value.kind == .Keyword
+                if wide && d.value.keyword == .Initial { node.custom[index] = {} }
+                else if !(wide && (d.value.keyword == .Inherit || d.value.keyword == .Unset)) { node.custom[index] = {d, i32(i)} }
+            }
+        }
+        inline_props: Property_Set
+        winning_buf: [Property]^Declaration
+        winning_ptr: ^[Property]^Declaration
+        if len(node.inline) > 0 {
+            if node.sheet_winners == nil {
+                node.sheet_winners = new_clone(node.winners)
+            } else {
+                node.winners = node.sheet_winners^
+            }
+            winning_buf = node.sheet_winning
+            tiers := node.sheet_tiers
+            for d, di in node.inline {
+                tier := u8(4 if d.important else 2)
+                if tiers[d.property] == 0xff || tier >= tiers[d.property] {
+                    tiers[d.property] = tier
+                    winning_buf[d.property] = &node.inline[di]
+                    node.winners[d.property] = {found = true, declaration = i32(di), important = d.important, inline_style = true}
+                    inline_props += {d.property}
+                }
+            }
+            winning_ptr = &winning_buf
+        } else {
+            if node.sheet_winners != nil {
+                node.winners = node.sheet_winners^
+                free(node.sheet_winners)
+                node.sheet_winners = nil
+            }
+            winning_ptr = &node.sheet_winning
+        }
+        node.custom_changed = len(node.inline_custom) > 0 || (parent != nil && parent.custom_changed)
+        node.inline_dirty = false
+
+        if node.initialized && (parent == nil || parent.changed == {}) {
+            subset := node.active_props | node.sheet_props | inline_props
+            node.changed = compute_values_subset(e, node, parent, winning_ptr, subset)
+        } else {
+            previous := node.pending
+            compute_values(e, node, parent, winning_ptr)
+            node.changed = {}
+            for p in Property { if previous[p] != node.pending[p] { node.changed += {p} } }
+        }
+
+        node.pseudo_changed = false
+        for pseudo in Pseudo_Element {
+            if pseudo == .None { continue }
+            if !styled[pseudo] || node.sheet_winning_pseudo[pseudo] == nil {
+                if node.pseudo[pseudo] != nil { free(node.pseudo[pseudo]); node.pseudo[pseudo] = nil; node.pseudo_changed = true }
+                continue
+            }
+            scratch := Record{id = node.id, custom = node.custom}
+            compute_values(e, &scratch, node, node.sheet_winning_pseudo[pseudo])
+            if node.pseudo[pseudo] == nil {
+                node.pseudo[pseudo] = new(Computed_Style)
+                node.pseudo_changed = true
+            } else if node.pseudo[pseudo]^ != scratch.pending { node.pseudo_changed = true }
+            node.pseudo[pseudo]^ = scratch.pending
+        }
+        node.visit = 2
+        return .None
+    }
+
+    ranks: [Pseudo_Element][Property]Rank = ---
+    winning: [Pseudo_Element][Property]^Declaration = ---
+    ready: [Pseudo_Element]bool
     styled: [Pseudo_Element]bool
     motion_ranks: [Motion_Property]Rank
     node.winners = {}
     node.motion_winners = {}
-    for pseudo in Pseudo_Element { for p in Property { ranks[pseudo][p].tier = -1 } }
+    for p in Property { ranks[.None][p].tier = -1 }
+    winning[.None] = {}
+    ready[.None] = true
     for p in Motion_Property { motion_ranks[p].tier = -1 }
 
     names := len(e.custom_names)
@@ -398,9 +742,14 @@ compute :: proc(e: ^Engine, i: int) -> Error {
         delete(node.custom)
         node.custom = make([]Custom_Ref, names)
     }
-    custom_ranks := make([]Rank, names)
-    custom_winning := make([]^Declaration, names)
-    defer { delete(custom_ranks); delete(custom_winning) }
+    if len(node.sheet_custom_winning) != names {
+        delete(node.sheet_custom_winning)
+        delete(node.sheet_custom_tiers)
+        node.sheet_custom_winning = make([]^Declaration, names)
+        node.sheet_custom_tiers = make([]u8, names)
+    }
+    custom_ranks := make([]Rank, names, context.temp_allocator)
+    custom_winning := make([]^Declaration, names, context.temp_allocator)
     for &rank in custom_ranks { rank.tier = -1 }
     for &ref, index in node.custom { ref = parent.custom[index] if parent != nil && index < len(parent.custom) else Custom_Ref{} }
 
@@ -418,6 +767,11 @@ compute :: proc(e: ^Engine, i: int) -> Error {
             }
             for pseudo in Pseudo_Element {
                 if !matched[pseudo] { continue }
+                if !ready[pseudo] {
+                    for p in Property { ranks[pseudo][p].tier = -1 }
+                    winning[pseudo] = {}
+                    ready[pseudo] = true
+                }
                 for d, di in rule.declarations {
                     tier := 0 if sheet.options.origin == .Defaults else (3 if d.important else 1)
                     rank := Rank{tier, spec[pseudo], sheet.options.order, sheet.id, ri, di}
@@ -445,6 +799,61 @@ compute :: proc(e: ^Engine, i: int) -> Error {
             }
         }
     }
+    // Cache stylesheet-only winners so subsequent inline/custom updates skip selector matching.
+    node.sheet_winning = winning[.None]
+    for pseudo in Pseudo_Element {
+        if pseudo == .None { continue }
+        if styled[pseudo] {
+            if node.sheet_winning_pseudo[pseudo] == nil {
+                node.sheet_winning_pseudo[pseudo] = new([Property]^Declaration)
+            }
+            node.sheet_winning_pseudo[pseudo]^ = winning[pseudo]
+        } else if node.sheet_winning_pseudo[pseudo] != nil {
+            free(node.sheet_winning_pseudo[pseudo])
+            node.sheet_winning_pseudo[pseudo] = nil
+        }
+    }
+    node.sheet_styled = styled
+    if len(node.inline) > 0 {
+        if node.sheet_winners == nil { node.sheet_winners = new([Property]Winner_Ref) }
+        node.sheet_winners^ = node.winners
+    } else if node.sheet_winners != nil {
+        free(node.sheet_winners)
+        node.sheet_winners = nil
+    }
+    node.sheet_motion_winners = node.motion_winners
+    node.sheet_props = {}
+    node.uses_vars = false
+    for p in Property {
+        if ranks[.None][p].tier >= 0 {
+            node.sheet_tiers[p] = u8(ranks[.None][p].tier)
+            node.sheet_props += {p}
+            if d := winning[.None][p]; d != nil {
+                if d.variable != "" || len(d.vars) > 0 || len(d.tokens) > 0 || d.shorthand != .None || d.mix.space != .None || d.value.unit == .Math {
+                    node.uses_vars = true
+                }
+            }
+        } else {
+            node.sheet_tiers[p] = 0xff
+        }
+    }
+    for pseudo in Pseudo_Element {
+        if pseudo == .None || !styled[pseudo] { continue }
+        for d in winning[pseudo] {
+            if d != nil && (d.variable != "" || len(d.vars) > 0 || len(d.tokens) > 0 || d.shorthand != .None || d.mix.space != .None || d.value.unit == .Math) {
+                node.uses_vars = true
+                break
+            }
+        }
+    }
+    for p in Motion_Property { node.sheet_motion_tiers[p] = u8(motion_ranks[p].tier) if motion_ranks[p].tier >= 0 else 0xff }
+    for idx in 0 ..< names {
+        node.sheet_custom_winning[idx] = custom_winning[idx]
+        node.sheet_custom_tiers[idx] = u8(custom_ranks[idx].tier) if custom_ranks[idx].tier >= 0 else 0xff
+    }
+    node.sheet_cached = true
+    node.inline_dirty = false
+    node.custom_changed = true
     for d, di in node.inline_motion {
         rank := Rank{tier = 4 if d.important else 2, declaration = di}
         if wins(rank, motion_ranks[d.property]) {
@@ -505,39 +914,65 @@ winning_declaration :: proc(e: ^Engine, node: ^Record, w: Winner_Ref) -> (Declar
 }
 // restyle what changed and advance motion to now, return the nodes whose style changed
 // the slice belong to the engine and die on the next update or destroy, so dont hold on to it
-update :: proc(e: ^Engine, now: f64 = 0) -> ([]Change, Error) {
+@(optimization_mode="favor_size")
+update :: proc(e: ^Engine, now: f64 = 0, populate_style := true) -> ([]Change, Error) {
     context.allocator = e.allocator
     clear(&e.changes)
     clear_events(e)
     if math.is_nan(now) || math.is_inf(now) || now < e.last_time { return nil, .Invalid_Time }
     if !e.dirty && !is_animating(e) { e.last_time = now; return e.changes[:], .None }
     if e.tree.parent == nil { return nil, .Invalid_Tree }
-    order: [dynamic]int
-    defer delete(order)
-    if err := tree_order(e, &order); err != .None { return nil, err }
-    if err := tree_order(e, &order, true); err != .None { return nil, err }
+    if e.tree_dirty || len(e.order) != len(e.nodes) {
+        clear(&e.order)
+        if err := tree_order(e, &e.order); err != .None { return nil, err }
+        if err := tree_order(e, &e.order, true); err != .None { return nil, err }
+        e.tree_dirty = false
+    }
     if e.dirty {
         for &node in e.nodes { node.visit = 0 }
-        for i in order { if err := compute(e, i); err != .None { return nil, err } }
-        for &node in e.nodes { sync_animations(e, &node, now) }
+        for i in e.order { if err := compute(e, i); err != .None { return nil, err } }
+        if e.sheets_dirty {
+            for &node in e.nodes {
+                before := len(node.animations)
+                sync_animations(e, &node, now)
+                if len(node.animations) != before { node.present_dirty = true }
+            }
+        } else {
+            for &node in e.nodes {
+                if node.changed != {} || node.present_dirty || node.custom_changed || !node.initialized {
+                    before := len(node.animations)
+                    sync_animations(e, &node, now)
+                    if len(node.animations) != before { node.present_dirty = true }
+                }
+            }
+        }
     }
     for &node in e.nodes { node.visit = 0 }
+    e.font_size_animated = false
     resolve_playback_times(e, now)
-    for i in order { present_frame(e, i, now) }
+    for i in e.order { present_frame(e, i, now) }
     for &node in e.nodes {
         if node.restyled != {} || node.pseudo_changed {
-            change := Change{node = node.id, style = node.presented, properties = node.restyled, affects_paint = true, pseudo = node.pseudo_changed}
+            change := Change{node = node.id, properties = node.restyled, affects_paint = true, pseudo = node.pseudo_changed}
+            if populate_style { change.style = node.presented }
             for p in node.restyled { if affects_layout(p) { change.affects_layout = true; break } }
             append(&e.changes, change)
         }
         node.initialized = true
         node.changed = {}
+        node.reparented = false
         node.pseudo_changed = false
-        animation_events(e, &node, now)
-        prune_animations(&node, now)
+        if len(node.animations) > 0 {
+            animation_events(e, &node, now)
+            prune_animations(&node, now)
+        }
     }
-    collect(e)
+    e.collect_tick += 1
+    if e.dirty || (e.collect_tick & 63) == 0 {
+        collect(e)
+    }
     e.dirty = false
+    e.sheets_dirty = false
     e.last_time = now
     return e.changes[:], .None
 }

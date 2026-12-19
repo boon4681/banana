@@ -153,6 +153,67 @@ custom_property_dependencies_use_the_declaring_scope :: proc(t: ^testing.T) {
 }
 
 @(test)
+shorthands_of_one_kind_have_the_same_parts :: proc(t: ^testing.T) {
+    for s in SHORTHANDS {
+        testing.expectf(t, len(s.parts) == shorthand_slots(s.kind), "%s has %d parts, other %v have %d", s.name, len(s.parts), s.kind, shorthand_slots(s.kind))
+    }
+}
+
+@(test)
+shorthands_parse_after_var_substitution :: proc(t: ^testing.T) {
+    scene: Scene
+    scene[2].parent = 1
+    e := make_engine(&scene); defer destroy(e)
+    attach_node(e, 1); attach_node(e, 2)
+    var :: proc(name: string, fallback: []Token = nil) -> Token { return {declaration = {variable = name}, fallback = fallback} }
+    literal :: proc(v: Value) -> Token { return {declaration = {value = v}} }
+    set_inline_custom(e, 1, []Custom_Declaration{
+        {name = "--color", declaration = {value = RED}},
+        {name = "--width", declaration = {value = length(2, .Em)}},
+        {name = "--edge", declaration = {tokens = []Token{literal(length(4)), literal(keyword(.Solid)), literal(BLUE)}}},
+        {name = "--pad", declaration = {tokens = []Token{literal(length(1)), literal(length(2))}}},
+        {name = "--grow", declaration = {value = number(2)}},
+    })
+    // border: var(--color) solid var(--width), where only the values tell which part each var is
+    border := []Token{var("--color"), literal(keyword(.Solid)), var("--width")}
+    edge := []Token{var("--edge")}
+    pad := []Token{var("--pad")}
+    flex := []Token{var("--grow")}
+    broken := []Token{var("--missing"), literal(keyword(.Solid))}
+    fallback := []Token{var("--missing", []Token{literal(length(6)), literal(length(7))})}
+    set_inline(e, 2, []Declaration{
+        {property = .Font_Size, value = length(10)},
+        {property = .Border_Top_Width, shorthand = .Border, slot = 0, tokens = border},
+        {property = .Border_Top_Style, shorthand = .Border, slot = 1, tokens = border},
+        {property = .Border_Top_Color, shorthand = .Border, slot = 2, tokens = border},
+        {property = .Border_Left_Width, shorthand = .Border, slot = 0, tokens = edge},
+        {property = .Border_Left_Style, shorthand = .Border, slot = 1, tokens = edge},
+        {property = .Border_Left_Color, shorthand = .Border, slot = 2, tokens = edge},
+        {property = .Padding_Top, shorthand = .Box, slot = 0, tokens = pad},
+        {property = .Padding_Right, shorthand = .Box, slot = 1, tokens = pad},
+        {property = .Padding_Bottom, shorthand = .Box, slot = 2, tokens = pad},
+        {property = .Flex_Grow, shorthand = .Flex, slot = 0, tokens = flex},
+        {property = .Flex_Basis, shorthand = .Flex, slot = 2, tokens = flex},
+        {property = .Outline_Style, shorthand = .Outline, slot = 1, tokens = broken},
+        {property = .Padding_Left, shorthand = .Box, slot = 3, tokens = fallback},
+    })
+    update(e)
+    c, _ := computed_style(e, 2)
+    testing.expect_value(t, c[.Border_Top_Width], length(20))
+    testing.expect_value(t, c[.Border_Top_Color], RED)
+    testing.expect_value(t, c[.Border_Left_Width], length(4))
+    testing.expect_value(t, c[.Border_Left_Color], BLUE)
+    testing.expect_value(t, c[.Padding_Top], length(1))
+    testing.expect_value(t, c[.Padding_Right], length(2))
+    testing.expect_value(t, c[.Padding_Bottom], length(1))
+    testing.expect_value(t, c[.Flex_Grow], number(2))
+    testing.expect_value(t, c[.Flex_Basis], length(0))
+    // a missing var with no fallback make the shorthand invalid, so the part is unset
+    testing.expect_value(t, c[.Outline_Style], keyword(.None))
+    testing.expect_value(t, c[.Padding_Left], length(7))
+}
+
+@(test)
 min_max_clamp_and_font_relative_units :: proc(t: ^testing.T) {
     scene: Scene
     e := make_engine(&scene); defer destroy(e)
@@ -285,4 +346,148 @@ motion_events_and_font_faces :: proc(t: ^testing.T) {
     testing.expect_value(t, len(motion_events(e)), 0)
     remove_stylesheet(e, sheet)
     update(e, 13)
+}
+
+@(test)
+color_mix_with_var_mixes_at_cascade :: proc(t: ^testing.T) {
+    scene: Scene
+    scene[2].parent = 1
+    e := make_engine(&scene); defer destroy(e)
+    attach_node(e, 1); attach_node(e, 2)
+    var :: proc(name: string) -> Token {
+        return {declaration = {variable = name}}
+    }
+    literal :: proc(v: Value) -> Token {
+        return {declaration = {value = v}}
+    }
+    near :: proc(t: ^testing.T, got: Value, want: [4]f32, loc := #caller_location) {
+        for i in 0 ..< 4 {
+            testing.expectf(t, abs(got.color[i] - want[i]) < 0.002, "channel %v is %v, want %v", i, got.color[i], want[i], loc = loc)
+        }
+    }
+    set_inline_custom(e, 1, []Custom_Declaration{
+        {name = "--brand", declaration = {value = RED}},
+        // a custom property holding a mix, read later through var()
+        {name = "--faded", declaration = {mix = {space = .Srgb, percents = {50, -1}}, tokens = []Token{var("--brand"), literal(rgba(0, 0, 0, 0))}}},
+    })
+    set_inline(e, 2, []Declaration{
+        {property = .Color, value = BLUE},
+        {property = .Background_Color, mix = {space = .Srgb, percents = {-1, -1}}, tokens = []Token{var("--brand"), literal(BLUE)}},
+        {property = .Border_Top_Color, value = Value{kind = .Color}, variable = "--faded"},
+        // currentColor here is this node's own blue
+        {property = .Outline_Color, mix = {space = .Oklab, percents = {25, -1}}, tokens = []Token{literal(keyword(.Current_Color)), literal(RED)}},
+        {property = .Border_Left_Color, mix = {space = .Srgb, percents = {-1, -1}}, tokens = []Token{var("--missing"), literal(BLUE)}},
+    })
+    update(e)
+    c, _ := computed_style(e, 2)
+    near(t, c[.Background_Color], {0.5, 0, 0.5, 1})
+    // premultiplied, so transparent only fades red instead of darkening it
+    near(t, c[.Border_Top_Color], {1, 0, 0, 0.5})
+    // the same numbers src/ts/css/colors.ts give, so a folded and a runtime mix agree
+    near(t, c[.Outline_Color], {0.776, 0.286, 0.427, 1})
+    // a side that cant resolve make the whole mix invalid, so the property is unset
+    testing.expect_value(t, c[.Border_Left_Color], BLUE)
+}
+
+@(test)
+box_shadow_reads_shadows_out_of_var :: proc(t: ^testing.T) {
+    scene: Scene
+    scene[2].parent = 1
+    e := make_engine(&scene); defer destroy(e)
+    attach_node(e, 1); attach_node(e, 2)
+    var :: proc(name: string, fallback: []Token = nil, empty := false) -> Token {
+        return {declaration = {variable = name}, fallback = fallback, empty_fallback = empty}
+    }
+    literal :: proc(v: Value) -> Token {
+        return {declaration = {value = v}}
+    }
+    COMMA :: Token{comma = true}
+    clear := literal(rgba(0, 0, 0, 0))
+    // what tailwind's shadow-md and ring-2 write, with @property starting values for the rest
+    set_inline_custom(e, 1, []Custom_Declaration{
+        {name = "--tw-inset-shadow", declaration = {tokens = []Token{literal(number(0)), literal(number(0)), clear}}},
+        {name = "--tw-shadow", declaration = {tokens = []Token{
+            literal(number(0)), literal(length(4)), literal(length(6)), literal(length(-1)), var("--tw-shadow-color", []Token{literal(rgba(0, 0, 0, 0.1))}), COMMA,
+            literal(number(0)), literal(length(2)), literal(length(4)), literal(length(-2)), var("--tw-shadow-color", []Token{literal(rgba(0, 0, 0, 0.1))}),
+        }}},
+        {name = "--tw-ring-shadow", declaration = {tokens = []Token{
+            var("--tw-ring-inset", empty = true), literal(number(0)), literal(number(0)), literal(number(0)), literal(length(2)), var("--tw-ring-color", []Token{literal(keyword(.Current_Color))}),
+        }}},
+    })
+    list := []Token{var("--tw-inset-shadow"), COMMA, var("--tw-ring-shadow"), COMMA, var("--tw-shadow")}
+    broken := []Token{var("--tw-shadow"), COMMA}
+    set_inline(e, 2, []Declaration{
+        {property = .Color, value = BLUE},
+        {property = .Box_Shadow, shorthand = .Shadow_List, tokens = list},
+    })
+    update(e)
+    c, _ := computed_style(e, 2)
+    got := shadows(e, c[.Box_Shadow])
+    testing.expect_value(t, len(got), 3)
+    if len(got) == 3 {
+        // the clear inset shadow is dropped, the ring take currentColor and the empty fallback put nothing
+        testing.expect_value(t, got[0], Shadow{x = 0, y = 0, blur = 0, spread = 2, color = {0, 0, 1, 1}})
+        testing.expect_value(t, got[1], Shadow{x = 0, y = 4, blur = 6, spread = -1, color = {0, 0, 0, 0.1}})
+        testing.expect_value(t, got[2], Shadow{x = 0, y = 2, blur = 4, spread = -2, color = {0, 0, 0, 0.1}})
+    }
+    // a trailing comma leave an empty shadow, which make the whole list invalid
+    set_inline(e, 2, []Declaration{{property = .Box_Shadow, shorthand = .Shadow_List, tokens = broken}})
+    update(e)
+    c, _ = computed_style(e, 2)
+    testing.expect_value(t, len(shadows(e, c[.Box_Shadow])), 0)
+}
+
+@(test)
+prefers_color_scheme_follows_the_environment :: proc(t: ^testing.T) {
+    dark := []Media_Test{{feature = .Dark}}
+    light := []Media_Test{{feature = .Dark, negate = true}}
+    testing.expect(t, media_matches({width = 100, height = 100, root_font_size = 16, dark = true}, dark))
+    testing.expect(t, !media_matches({width = 100, height = 100, root_font_size = 16, dark = true}, light))
+    testing.expect(t, media_matches({width = 100, height = 100, root_font_size = 16}, light))
+}
+
+@(test)
+origin_grid_and_text_decoration_parse_after_var_substitution :: proc(t: ^testing.T) {
+    scene: Scene
+    scene[2].parent = 1
+    e := make_engine(&scene); defer destroy(e)
+    attach_node(e, 1); attach_node(e, 2)
+    var :: proc(name: string) -> Token {
+        return {declaration = {variable = name}}
+    }
+    literal :: proc(v: Value) -> Token {
+        return {declaration = {value = v}}
+    }
+    SLASH :: Token{slash = true}
+    set_inline_custom(e, 1, []Custom_Declaration{
+        // bare words reach the engine as one name font families, see token_word
+        {name = "--origin", declaration = {value = FAMILY, families = []string{"top left"}}},
+        {name = "--area", declaration = {value = FAMILY, families = []string{"header"}}},
+        {name = "--row", declaration = {tokens = []Token{literal(keyword(.Span)), literal(number(2)), SLASH, literal(number(-1))}}},
+        {name = "--line", declaration = {value = keyword(.Underline)}},
+    })
+    origin := []Token{var("--origin")}
+    area_tokens := []Token{var("--area")}
+    row := []Token{var("--row")}
+    line := []Token{var("--line")}
+    set_inline(e, 2, []Declaration{
+        {property = .Transform_Origin_X, shorthand = .Origin, slot = 0, tokens = origin},
+        {property = .Transform_Origin_Y, shorthand = .Origin, slot = 1, tokens = origin},
+        {property = .Grid_Column_Start, shorthand = .Grid_Area, slot = 1, tokens = area_tokens},
+        {property = .Grid_Column_End, shorthand = .Grid_Area, slot = 3, tokens = area_tokens},
+        {property = .Grid_Row_Start, shorthand = .Grid_Lines, slot = 0, tokens = row},
+        {property = .Grid_Row_End, shorthand = .Grid_Lines, slot = 1, tokens = row},
+        {property = .Text_Decoration_Line, shorthand = .Text_Decoration, slot = 0, tokens = line},
+    })
+    update(e)
+    c, _ := computed_style(e, 2)
+    // top left swap into x left and y top
+    testing.expect_value(t, c[.Transform_Origin_X], length(0, .Percent))
+    testing.expect_value(t, c[.Transform_Origin_Y], length(0, .Percent))
+    // one area name fill every line of grid-area
+    testing.expect_value(t, c[.Grid_Column_Start], area("header"))
+    testing.expect_value(t, c[.Grid_Column_End], area("header"))
+    testing.expect_value(t, c[.Grid_Row_Start], span(2))
+    testing.expect_value(t, c[.Grid_Row_End], number(-1))
+    testing.expect_value(t, c[.Text_Decoration_Line], keyword(.Underline))
 }

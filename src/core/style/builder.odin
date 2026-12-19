@@ -28,6 +28,7 @@ Rule_Builder_VTable :: struct {
     set_text_align:      proc(self: ^Rule_Builder, k: Keyword) -> ^Rule_Builder,
     set_cursor:          proc(self: ^Rule_Builder, k: Keyword) -> ^Rule_Builder,
     set_user_select:     proc(self: ^Rule_Builder, k: Keyword) -> ^Rule_Builder,
+    set_scroll_behavior: proc(self: ^Rule_Builder, k: Keyword) -> ^Rule_Builder,
     set_border_style:    proc(self: ^Rule_Builder, k: Keyword) -> ^Rule_Builder,
 
     set_flex_grow:    proc(self: ^Rule_Builder, v: f32) -> ^Rule_Builder,
@@ -167,6 +168,7 @@ rule_builder_vtable := Rule_Builder_VTable{
     set_text_align      = proc(self: ^Rule_Builder, k: Keyword) -> ^Rule_Builder { return rule_set(self, .Text_Align, keyword(k)) },
     set_cursor          = proc(self: ^Rule_Builder, k: Keyword) -> ^Rule_Builder { return rule_set(self, .Cursor, keyword(k)) },
     set_user_select     = proc(self: ^Rule_Builder, k: Keyword) -> ^Rule_Builder { return rule_set(self, .User_Select, keyword(k)) },
+    set_scroll_behavior = proc(self: ^Rule_Builder, k: Keyword) -> ^Rule_Builder { return rule_set(self, .Scroll_Behavior, keyword(k)) },
     set_border_style    = proc(self: ^Rule_Builder, k: Keyword) -> ^Rule_Builder { return rule_set_run(self, .Border_Top_Style, 4, keyword(k)) },
 
     set_flex_grow    = proc(self: ^Rule_Builder, v: f32) -> ^Rule_Builder { return rule_set(self, .Flex_Grow, number(v)) },

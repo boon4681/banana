@@ -10,8 +10,8 @@ valid_motion :: proc(decls: []Motion_Declaration, defaults := false) -> bool {
         for item in d.items {
             switch d.property {
             case .Transition_Property: if !item.all && int(item.property) >= len(Property) { return false }
-            case .Transition_Duration, .Animation_Duration: if !finite(item.seconds) || item.seconds < 0 { return false }
-            case .Transition_Delay, .Animation_Delay: if !finite(item.seconds) { return false }
+            case .Transition_Duration, .Animation_Duration: if !finite(item.seconds) || item.seconds < 0 || !valid_motion_variable(item.variable) { return false }
+            case .Transition_Delay, .Animation_Delay: if !finite(item.seconds) || !valid_motion_variable(item.variable) { return false }
             case .Transition_Timing_Function, .Animation_Timing_Function: if !valid_easing(item.easing) { return false }
             case .Animation_Iteration_Count: if !(item.count > 0) { return false }
             case .Animation_Direction: if int(item.direction) > int(Animation_Direction.Alternate_Reverse) { return false }
@@ -21,6 +21,10 @@ valid_motion :: proc(decls: []Motion_Declaration, defaults := false) -> bool {
         }
     }
     return true
+}
+@(private)
+valid_motion_variable :: proc(name: string) -> bool {
+    return name == "" || strings.has_prefix(name, "--")
 }
 // true when keyframe offsets go up within 0 to 1 and every declaration can be animated
 // computed_only is for host keyframes, they only allow px and percent
@@ -52,6 +56,7 @@ clone_motion :: proc(input: []Motion_Declaration) -> []Motion_Declaration {
         for item, j in d.items {
             output[i].items[j] = item
             output[i].items[j].name = strings.clone(item.name)
+            output[i].items[j].variable = strings.clone(item.variable)
         }
     }
     return output
@@ -59,7 +64,7 @@ clone_motion :: proc(input: []Motion_Declaration) -> []Motion_Declaration {
 @(private)
 free_motion :: proc(decls: []Motion_Declaration) {
     for d in decls {
-        for item in d.items { delete(item.name) }
+        for item in d.items { delete(item.name); delete(item.variable) }
         delete(d.items); delete(d.source.file)
     }
     delete(decls)
@@ -85,7 +90,7 @@ set_inline_motion :: proc(e: ^Engine, id: Node_Id, declarations: []Motion_Declar
     context.allocator = e.allocator
     replacement := clone_motion(declarations)
     free_motion(e.nodes[i].inline_motion)
-    e.nodes[i].inline_motion = replacement; e.dirty = true
+    e.nodes[i].inline_motion = replacement; e.nodes[i].inline_dirty = true; e.nodes[i].present_dirty = true; e.dirty = true
     return .None
 }
 
@@ -98,6 +103,28 @@ motion_items :: proc(e: ^Engine, node: ^Record, property: Motion_Property) -> (i
         if sheet.id == w.sheet { return sheet.desc.rules[w.rule].motion[w.declaration].items, true }
     }
     return nil, false
+}
+// a duration or delay in seconds, a var() one read from the node custom properties
+// a var that is missing, not a number, or a negative duration fall back to the item seconds like an invalid value at computed time
+@(private)
+motion_seconds :: proc(e: ^Engine, node: ^Record, item: Motion_Item, duration: bool) -> f64 {
+    if item.variable == "" { return f64(item.seconds) }
+    c := Context{e = e, node = node, scope = node}
+    name := item.variable
+    for _ in 0 ..< MAX_DEPTH {
+        ref, found := custom_lookup(c, name)
+        if !found { break }
+        d := ref.declaration^
+        if d.variable != "" && !d.has_fallback {
+            name = d.variable
+            c.scope = &e.nodes[ref.scope]
+            continue
+        }
+        v := d.value
+        if v.kind == .Number && finite(v.number) && (!duration || v.number >= 0) { return f64(v.number) }
+        break
+    }
+    return f64(item.seconds)
 }
 @(private)
 find_keyframes :: proc(e: ^Engine, name: string) -> (frames: []Keyframe, found: bool) {
@@ -131,8 +158,8 @@ build_transitions :: proc(e: ^Engine, node: ^Record, configs: ^[Property]Transit
     for i in 0 ..< (len(properties) if listed else 1) {
         t := Transition{all = true, easing = EASE}
         if listed { t.all = properties[i].all; t.property = properties[i].property }
-        if len(durations) > 0 { t.duration = f64(durations[i % len(durations)].seconds) }
-        if len(delays) > 0 { t.delay = f64(delays[i % len(delays)].seconds) }
+        if len(durations) > 0 { t.duration = motion_seconds(e, node, durations[i % len(durations)], true) }
+        if len(delays) > 0 { t.delay = motion_seconds(e, node, delays[i % len(delays)], false) }
         if len(easings) > 0 { t.easing = easings[i % len(easings)].easing }
         add(configs, &has, t)
     }
@@ -157,8 +184,8 @@ sync_animations :: proc(e: ^Engine, node: ^Record, now: f64) {
         frames, defined := find_keyframes(e, item.name)
         if item.name == "" || !defined { continue }
         desc := Animation_Desc{frames = frames, iterations = 1, easing = EASE}
-        if len(durations) > 0 { desc.duration = f64(durations[i % len(durations)].seconds) }
-        if len(delays) > 0 { desc.delay = f64(delays[i % len(delays)].seconds) }
+        if len(durations) > 0 { desc.duration = motion_seconds(e, node, durations[i % len(durations)], true) }
+        if len(delays) > 0 { desc.delay = motion_seconds(e, node, delays[i % len(delays)], false) }
         if len(easings) > 0 { desc.easing = easings[i % len(easings)].easing }
         if len(counts) > 0 { desc.iterations = f64(counts[i % len(counts)].count) }
         if len(directions) > 0 { desc.direction = directions[i % len(directions)].direction }
@@ -175,7 +202,15 @@ sync_animations :: proc(e: ^Engine, node: ^Record, now: f64) {
             break
         }
         if !reused { playback.name = strings.clone(item.name) }
-        else if !playback.unstarted { playback.start += desc.delay - playback.desc.delay }
+        else if !playback.unstarted {
+            playback.start += desc.delay - playback.desc.delay
+            // a new duration keep the animation at the same fraction instead of jumping to where the elapsed time land
+            at := playback.paused_at if playback.paused else now
+            elapsed := at - playback.start
+            if elapsed > 0 && playback.desc.duration > 0 && desc.duration != playback.desc.duration {
+                playback.start = at - elapsed * desc.duration / playback.desc.duration
+            }
+        }
         playback.desc = desc
         if paused {
             if playback.resume_pending { playback.resume_pending = false }

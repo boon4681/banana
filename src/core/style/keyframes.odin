@@ -15,7 +15,7 @@ play_animation :: proc(e: ^Engine, id: Node_Id, desc: Animation_Desc) -> (Animat
     e.next_animation += 1
     playback.desc.frames = clone_frames(e, desc.frames)
     append(&e.nodes[i].animations, playback)
-    e.dirty = true
+    e.nodes[i].inline_dirty = true; e.nodes[i].present_dirty = true; e.dirty = true
     return playback.id, .None
 }
 @(private)
@@ -34,7 +34,7 @@ cancel_animation :: proc(e: ^Engine, id: Node_Id, animation: Animation_Id) -> Er
             if playback.started && !playback.ended { emit(e, {node = id, kind = .Animation_Cancel, animation = animation, elapsed = f32(max(0, e.last_time-playback.start))}) }
             free_playback(playback)
             ordered_remove(&e.nodes[i].animations, j)
-            e.dirty = true
+            e.nodes[i].inline_dirty = true; e.nodes[i].present_dirty = true; e.dirty = true
             return .None
         }
     }
@@ -49,7 +49,7 @@ pause_animation :: proc(e: ^Engine, id: Node_Id, animation: Animation_Id, paused
             if playback.resume_pending { playback.resume_pending = false }
             else if !playback.paused { playback.paused_at = e.last_time; playback.paused = true }
         } else if playback.paused { playback.resume_pending = true }
-        e.dirty = true
+        e.nodes[i].inline_dirty = true; e.nodes[i].present_dirty = true; e.dirty = true
         return .None
     }
     return .Invalid_Motion
@@ -117,8 +117,13 @@ animation_progress :: proc(playback: Playback, now: f64) -> (f32, bool) {
     iteration, fraction: f64
     if before { iteration, fraction = 0, 0 }
     else if after {
-        iteration = math.ceil(d.iterations)-1
-        fraction = d.iterations-iteration
+        if math.is_inf(d.iterations, 0) {
+            iteration = 0
+            fraction = 1
+        } else {
+            iteration = math.ceil(d.iterations)-1
+            fraction = d.iterations-iteration
+        }
     } else {
         iteration = math.floor(time/d.duration)
         fraction = time/d.duration-iteration

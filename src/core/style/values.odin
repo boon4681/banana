@@ -7,12 +7,12 @@ finite :: proc(n: f32) -> bool {
     return !math.is_nan(n) && !math.is_inf(n)
 }
 
-@(private)
+@(private, optimization_mode="favor_size")
 inherited :: proc(p: Property) -> bool {
-    if p >= .Text_Transform && p <= .Text_Decoration_Line {
+    if p >= .Text_Transform && p <= .White_Space {
         return true
     }
-    if p >= .Scrollbar_Width && p <= .Scrollbar_Track_Color {
+    if p == .Scrollbar_Thumb_Color || p == .Scrollbar_Track_Color {
         return true
     }
     return p == .Color || p == .Font_Size || p == .Line_Height || p == .Font_Weight || p == .Visibility || p == .Pointer_Events || p == .Direction || p == .Font_Family || p == .Text_Align || p == .Cursor
@@ -41,7 +41,7 @@ affects_layout :: proc(p: Property) -> bool {
     if p >= .Border_Top_Left_Radius_Y && p <= .Scrollbar_Track_Color {
         return false
     }
-    return p != .Opacity && p != .Visibility && p != .Pointer_Events && p != .Z_Index && p != .Cursor && p != .User_Select
+    return p != .Opacity && p != .Visibility && p != .Pointer_Events && p != .Z_Index && p != .Cursor && p != .User_Select && p != .Scroll_Behavior && p != .Transform
 }
 
 @(private)
@@ -57,7 +57,7 @@ used_borders :: proc(c: ^Computed_Style) {
     }
 }
 
-@(private)
+@(private, optimization_mode="favor_size")
 initial :: proc(p: Property) -> Value {
     #partial switch p {
     case .Color: return rgba(0, 0, 0, 1)
@@ -78,7 +78,7 @@ initial :: proc(p: Property) -> Value {
     case .Font_Weight: return number(400)
     case .Font_Size: return length(16)
     case .Line_Height: return keyword(.Normal)
-    case .Width, .Height, .Min_Width, .Min_Height, .Flex_Basis, .Top, .Right, .Bottom, .Left, .Z_Index, .Align_Self, .Pointer_Events, .User_Select, .Aspect_Ratio: return keyword(.Auto)
+    case .Width, .Height, .Min_Width, .Min_Height, .Flex_Basis, .Top, .Right, .Bottom, .Left, .Z_Index, .Align_Self, .Pointer_Events, .User_Select, .Aspect_Ratio, .Scroll_Behavior: return keyword(.Auto)
     case .Max_Width, .Max_Height, .Grid_Template_Columns, .Grid_Template_Rows, .Grid_Template_Areas: return keyword(.None)
     case .Text_Transform, .Text_Decoration_Line, .Box_Shadow, .Background_Image, .Outline_Style, .Filter: return keyword(.None)
     case .White_Space: return keyword(.Normal)
@@ -119,11 +119,12 @@ valid_value :: proc(p: Property, v: Value) -> bool {
         #partial switch p {
         case .Border_Top_Style, .Border_Right_Style, .Border_Bottom_Style, .Border_Left_Style: return k == .None || k == .Hidden || k == .Solid
         case .Text_Align: return k == .Left || k == .Right || k == .Center || k == .Start || k == .End
-        case .Cursor: return k == .Auto || k == .Default || k == .Pointer || k == .Text || k == .Ew_Resize || k == .Ns_Resize || k == .Nwse_Resize || k == .Nesw_Resize
+        case .Cursor: return k == .Auto || k == .Default || k == .None || k == .Pointer || k == .Text || k == .Ew_Resize || k == .Ns_Resize || k == .Nwse_Resize || k == .Nesw_Resize
         case .Width, .Height, .Min_Width, .Min_Height, .Margin_Top, .Margin_Right, .Margin_Bottom, .Margin_Left, .Top, .Right, .Bottom, .Left, .Flex_Basis, .Z_Index: return k == .Auto
         case .Max_Width, .Max_Height, .Transform: return k == .None
         case .Border_Top_Left_Radius_Y, .Border_Top_Right_Radius_Y, .Border_Bottom_Right_Radius_Y, .Border_Bottom_Left_Radius_Y: return k == .Auto
         case .User_Select: return k == .Auto || k == .Text || k == .None || k == .All
+        case .Scroll_Behavior: return k == .Auto || k == .Smooth
         case .Aspect_Ratio: return k == .Auto
         case .Display: return k == .Flex || k == .None || (k >= .Block && k <= .Inline_Grid)
         case .Grid_Template_Columns, .Grid_Template_Rows, .Grid_Template_Areas: return k == .None
@@ -132,7 +133,7 @@ valid_value :: proc(p: Property, v: Value) -> bool {
             return k == .Auto || ((k == .Span || k == .Area) && v.number >= 1 && math.floor(v.number) == v.number)
         case .Position: return k == .Relative || k == .Absolute || k == .Fixed || k == .Sticky
         case .Text_Transform: return k == .None || k == .Uppercase || k == .Lowercase || k == .Capitalize
-        case .White_Space: return k == .Normal || k == .No_Wrap || k == .Pre
+        case .White_Space: return k == .Normal || k == .No_Wrap || k == .Pre || k == .Pre_Wrap || k == .Pre_Line || k == .Break_Spaces
         case .Text_Decoration_Line: return k == .None || k == .Underline || k == .Line_Through
         case .Text_Overflow: return k == .Clip || k == .Ellipsis
         case .Box_Shadow, .Background_Image, .Filter: return k == .None
@@ -179,7 +180,7 @@ valid_value :: proc(p: Property, v: Value) -> bool {
     case .Flex_Grow, .Flex_Shrink: return v.kind == .Number && v.number >= 0
     case .Aspect_Ratio: return v.kind == .Number && v.number > 0
     case .Font_Weight: return v.kind == .Number && v.number >= 100 && v.number <= 900 && math.floor(v.number / 100) * 100 == v.number
-    case .Z_Index: return v.kind == .Number && math.floor(v.number) == v.number && v.number >= -2147483648 && v.number < 2147483648
+    case .Z_Index: return v.kind == .Number && math.floor(v.number) == v.number && v.number >= -2147483648 && v.number <= 2147483648
     case .Line_Height: if v.kind == .Number { return v.number >= 0 }
     case .Font_Size, .Width, .Height, .Min_Width, .Min_Height, .Max_Width, .Max_Height,
          .Margin_Top, .Margin_Right, .Margin_Bottom, .Margin_Left,
@@ -200,7 +201,7 @@ valid_value :: proc(p: Property, v: Value) -> bool {
 // without it both fall back to 0.5em
 set_font_metrics :: proc(e: ^Engine, metrics: Font_Metrics_Proc, data: rawptr = nil) {
     e.font_metrics, e.font_metrics_data = metrics, data
-    e.dirty = true
+    e.dirty = true; e.sheets_dirty = true
 }
 
 // tell the engine the viewport size, root font size, reduced motion and color scheme that css resolve against
@@ -209,11 +210,11 @@ set_environment :: proc(e: ^Engine, environment: Environment) -> Error {
     // NaN, inf or a negative size would poison every vw, vh, rem and media query
     if !finite(environment.width) || !finite(environment.height) || !finite(environment.root_font_size) || environment.width < 0 || environment.height < 0 || environment.root_font_size <= 0 { return .Invalid_Environment }
     // runtime call this every flush, going dirty every call would restyle the whole tree every frame
-    if e.environment != environment { e.environment = environment; e.dirty = true }
+    if e.environment != environment { e.environment = environment; e.dirty = true; e.sheets_dirty = true }
     return .None
 }
 
-@(private)
+@(private, optimization_mode="favor_size")
 media_matches :: proc(env: Environment, tests: []Media_Test) -> bool {
     for test in tests {
         matches := false
@@ -232,7 +233,7 @@ media_matches :: proc(env: Environment, tests: []Media_Test) -> bool {
     return true
 }
 
-@(private)
+@(private, optimization_mode="favor_size")
 resolve_value :: proc(e: ^Engine, node, parent: ^Record, p: Property, v: Value, presentation := false) -> Value {
     if v.kind != .Length { return v }
     font := e.environment.root_font_size

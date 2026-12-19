@@ -2,7 +2,7 @@ package style
 
 import "core:strings"
 
-@(private)
+@(private, optimization_mode="favor_size")
 specificity :: proc(selector: Selector) -> (result: Specificity) {
     for step in selector.steps {
         for test in step.tests {
@@ -74,17 +74,17 @@ free_selectors :: proc(selectors: []Selector) {
     }
     delete(selectors)
 }
-@(private)
+@(private, optimization_mode="favor_size")
 compare_specificity :: proc(a, b: Specificity) -> int {
     for i in 0..<3 { if a[i] != b[i] { return 1 if a[i] > b[i] else -1 } }
     return 0
 }
-@(private)
+@(private, optimization_mode="favor_size")
 matches_test :: proc(e: ^Engine, node: Node_Id, test: Selector_Test) -> bool {
     result := matches_positive_test(e, node, test)
     return !result if test.negate else result
 }
-@(private)
+@(private, optimization_mode="favor_size")
 ascii_equal :: proc(a, b: string, insensitive: bool) -> bool {
     if len(a) != len(b) { return false }
     for i in 0..<len(a) {
@@ -99,7 +99,7 @@ ascii_equal :: proc(a, b: string, insensitive: bool) -> bool {
 }
 @(private)
 css_space :: proc(c: u8) -> bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' }
-@(private)
+@(private, optimization_mode="favor_size")
 attribute_matches :: proc(value: string, test: Selector_Test) -> bool {
     needle := test.value
     eq := test.ascii_insensitive
@@ -126,12 +126,12 @@ attribute_matches :: proc(value: string, test: Selector_Test) -> bool {
     }
     return false
 }
-@(private)
+@(private, optimization_mode="favor_size")
 nth_matches :: proc(index: int, a, b: i32) -> bool {
     delta := i64(index)-i64(b)
     return delta == 0 if a == 0 else delta % i64(a) == 0 && delta / i64(a) >= 0
 }
-@(private)
+@(private, optimization_mode="favor_size")
 matches_positive_test :: proc(e: ^Engine, node: Node_Id, test: Selector_Test) -> bool {
     t := e.tree
     #partial switch test.kind {
@@ -154,13 +154,19 @@ matches_positive_test :: proc(e: ^Engine, node: Node_Id, test: Selector_Test) ->
     case .First_Child, .Last_Child, .Only_Child, .First_Of_Type, .Last_Of_Type, .Only_Of_Type,
          .Nth_Child, .Nth_Last_Child, .Nth_Of_Type, .Nth_Last_Of_Type:
         parent := t.parent(t.data, node)
+        if test.kind == .First_Child {
+            return parent == 0 || t.previous_sibling == nil || t.previous_sibling(t.data, node) == 0
+        }
         of_type := test.kind == .First_Of_Type || test.kind == .Last_Of_Type || test.kind == .Only_Of_Type || test.kind == .Nth_Of_Type || test.kind == .Nth_Last_Of_Type
         if of_type && t.tag == nil { return false }
+        needs_total := test.kind == .Last_Child || test.kind == .Last_Of_Type || test.kind == .Only_Child || test.kind == .Only_Of_Type || test.kind == .Nth_Last_Child || test.kind == .Nth_Last_Of_Type
         index, total := 1, 0
-        if parent == 0 { total = 1 } // root count as its own only sibling
-        else {
-            for record in e.nodes {
-                if t.parent(t.data, record.id) == parent && (!of_type || t.tag(t.data, record.id) == t.tag(t.data, node)) { total += 1 }
+        if needs_total {
+            if parent == 0 { total = 1 } // root count as its own only sibling
+            else {
+                for record in e.nodes {
+                    if t.parent(t.data, record.id) == parent && (!of_type || t.tag(t.data, record.id) == t.tag(t.data, node)) { total += 1 }
+                }
             }
         }
         if parent != 0 && t.previous_sibling != nil {
@@ -188,7 +194,7 @@ matches_positive_test :: proc(e: ^Engine, node: Node_Id, test: Selector_Test) ->
 }
 // true when node match the selector steps
 // anchor is for :has() relative selectors
-@(private)
+@(private, optimization_mode="favor_size")
 matches :: proc(e: ^Engine, node: Node_Id, steps: []Selector_Step, anchor: Node_Id = 0) -> bool {
     if node == 0 || len(steps) == 0 { return false }
     for test in steps[0].tests { if !matches_test(e, node, test) { return false } }

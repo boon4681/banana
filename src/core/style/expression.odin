@@ -235,8 +235,33 @@ set_inline_custom :: proc(e: ^Engine, id: Node_Id, declarations: []Custom_Declar
     context.allocator = e.allocator
     replacement := clone_custom(e, declarations)
     free_custom(e.nodes[i].inline_custom)
-    e.nodes[i].inline_custom = replacement; e.dirty = true
+    e.nodes[i].inline_custom = replacement; e.nodes[i].inline_dirty = true; e.dirty = true
     return .None
+}
+
+// update a single plain-value inline custom property in place without reallocating or cloning strings.
+// returns (true, .None) if updated in place (or already equal), (false, .None) if not present and caller should set_inline_custom.
+set_inline_custom_value :: proc(e: ^Engine, id: Node_Id, name: string, value: Value) -> (updated: bool, err: Error) {
+    i := node_index(e, id)
+    if i < 0 { return false, .Unknown_Node }
+    if len(name) < 3 || name[:2] != "--" { return false, .Invalid_Declaration }
+    #partial switch value.kind {
+    case .Number: if !finite(value.number) { return false, .Invalid_Declaration }
+    case .Length: if !finite(value.number) || !finite(value.percent) { return false, .Invalid_Declaration }
+    }
+    node := &e.nodes[i]
+    #reverse for &d in node.inline_custom {
+        if d.name != name { continue }
+        if d.declaration.variable != "" || len(d.declaration.tokens) > 0 || len(d.declaration.vars) > 0 || len(d.declaration.math) > 0 {
+            return false, .None
+        }
+        if d.declaration.value == value { return true, .None }
+        d.declaration.value = value
+        node.inline_dirty = true
+        e.dirty = true
+        return true, .None
+    }
+    return false, .None
 }
 // get the computed value of a custom property, property decide what its units and percent mean
 // always fail while the engine is dirty

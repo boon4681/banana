@@ -87,7 +87,18 @@ Selector_Step :: struct {
 Pseudo_Element :: enum u8 {
     None,
     Placeholder,
-    Selection
+    Selection,
+    Media_Controls,
+    Media_Controls_Enclosure,
+    Media_Controls_Panel,
+    Media_Controls_Overlay_Play_Button,
+    Media_Controls_Play_Button,
+    Media_Controls_Current_Time_Display,
+    Media_Controls_Time_Remaining_Display,
+    Media_Controls_Timeline,
+    Media_Controls_Mute_Button,
+    Media_Controls_Volume_Slider,
+    Media_Controls_Fullscreen_Button,
 }
 Selector :: struct {
     steps:  []Selector_Step,
@@ -202,6 +213,7 @@ Property :: enum u8 {
     Scrollbar_Width,
     Scrollbar_Thumb_Color,
     Scrollbar_Track_Color,
+    Scroll_Behavior,
 }
 Value_Kind :: enum u8 {
     Color,
@@ -297,6 +309,9 @@ Keyword :: enum u8 {
     Lowercase,
     Capitalize,
     Pre,
+    Pre_Wrap,
+    Pre_Line,
+    Break_Spaces,
     Clip,
     Ellipsis,
     Fixed,
@@ -305,6 +320,7 @@ Keyword :: enum u8 {
     Thin,
     Top,
     Bottom,
+    Smooth,
 }
 Value :: struct {
     color:   [4]f32,
@@ -341,7 +357,36 @@ GRADIENT      :: Value{kind = .Gradient}
 Shadow        :: struct { x, y, blur, spread: f32, color: [4]f32, inset: bool }
 Gradient_Stop :: struct { color: [4]f32, position: f32 }
 Gradient_Kind :: enum u8 { Linear, Radial }
-Gradient      :: struct { kind: Gradient_Kind, angle: f32, stops: []Gradient_Stop }
+Gradient_Shape :: enum u8 {
+    Ellipse,
+    Circle,
+}
+Gradient_Extent :: enum u8 {
+    Farthest_Corner,
+    Closest_Side,
+    Closest_Corner,
+    Farthest_Side,
+    Explicit,
+}
+Gradient_Corner :: enum u8 {
+    None,
+    Top_Right,
+    Bottom_Right,
+    Bottom_Left,
+    Top_Left,
+}
+Gradient :: struct {
+    kind:           Gradient_Kind,
+    shape:          Gradient_Shape,
+    extent:         Gradient_Extent,
+    corner:         Gradient_Corner,
+    angle:          f32,
+    size_px:        [2]f32,
+    size_percent:   [2]f32,
+    center_px:      [2]f32,
+    center_percent: [2]f32,
+    stops:          []Gradient_Stop,
+}
 FILTER        :: Value{kind = .Filter}
 // a css filter list folded by the frontend into one blur, one color matrix and shadows
 Filter          :: struct { blur: f32, color: [4][4]f32, offset: [4]f32, shadows: []Shadow }
@@ -497,6 +542,8 @@ Motion_Property :: enum u8 {
 Motion_Item :: struct {
     all: bool, property: Property, // Transition_Property
     seconds:   f32,                // durations and delays
+    // durations and delays: when set this is var(variable), a number in seconds, and seconds is the fallback
+    variable:  string,
     easing:    Easing,
     name:      string, // Animation_Name, empty means none
     count:     f32,    // Animation_Iteration_Count, +inf means infinite
@@ -682,6 +729,24 @@ Record :: struct {
     pseudo_changed:       bool,
     initialized:          bool,
     visit:                u8,
+    inline_dirty:         bool,
+    present_dirty:        bool,
+    sheet_cached:         bool,
+    reparented:           bool,
+    uses_vars:            bool,
+    last_parent:          Node_Id,
+    custom_changed:       bool,
+    sheet_winning:        [Property]^Declaration,
+    sheet_winning_pseudo: [Pseudo_Element]^[Property]^Declaration,
+    sheet_tiers:          [Property]u8,
+    sheet_styled:         [Pseudo_Element]bool,
+    sheet_winners:        ^[Property]Winner_Ref,
+    sheet_props:          Property_Set,
+    active_props:         Property_Set,
+    sheet_motion_winners: [Motion_Property]Winner_Ref,
+    sheet_motion_tiers:   [Motion_Property]u8,
+    sheet_custom_winning: []^Declaration,
+    sheet_custom_tiers:   []u8,
 }
 Engine :: struct {
     tree:                 Tree_API,
@@ -689,6 +754,7 @@ Engine :: struct {
     sheets:               [dynamic]Sheet,
     nodes:                [dynamic]Record,
     node_lookup:          map[Node_Id]int,
+    order:                [dynamic]int,
     // interned so Value.number can point at them, index 0 is reserved for empty or none
     families:             [dynamic][]string,
     expressions:          [dynamic]Expression,
@@ -705,7 +771,14 @@ Engine :: struct {
     events:               [dynamic]Motion_Event,
     changes:              [dynamic]Change,
     next_sheet:           u64,
-    dirty:                bool,
+    dirty:                   bool,
+    sheets_dirty:            bool,
+    tree_dirty:              bool,
+    has_empty_selector:      bool,
+    has_relational_selector: bool,
+    has_has_or_sibling:      bool,
+    font_size_animated:      bool,
+    collect_tick:         u32,
     environment:          Environment,
     last_time:            f64,
     next_animation:       u64,

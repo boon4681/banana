@@ -32,7 +32,7 @@ validate_callbacks :: proc(e: ^Engine, desc: Stylesheet_Desc) -> Error {
 }
 
 // validate the tree and fill order with parents before children
-@(private)
+@(private, optimization_mode="favor_size")
 tree_order :: proc(e: ^Engine, order: ^[dynamic]int, siblings := false) -> Error {
     if siblings && e.tree.previous_sibling == nil { return .None }
     for &n in e.nodes { n.visit = 0 }

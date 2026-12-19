@@ -16,7 +16,7 @@ set_transitions :: proc(e: ^Engine, id: Node_Id, transitions: []Transition) -> E
     copy(replacement, transitions)
     delete(e.nodes[i].transitions)
     e.nodes[i].transitions = replacement
-    e.dirty = true
+    e.nodes[i].inline_dirty = true; e.dirty = true
     return .None
 }
 
@@ -119,6 +119,12 @@ presented_style :: proc(e: ^Engine, id: Node_Id) -> (Computed_Style, bool) {
     return e.nodes[i].presented, true
 }
 
+presented_style_ptr :: proc(e: ^Engine, id: Node_Id) -> (^Computed_Style, bool) {
+    i := node_index(e, id)
+    if i < 0 || !e.nodes[i].initialized { return nil, false }
+    return &e.nodes[i].presented, true
+}
+
 presented_value :: proc(e: ^Engine, id: Node_Id, property: Property) -> (Value, bool) {
     i := node_index(e, id)
     if i < 0 || !e.nodes[i].initialized { return {}, false }
@@ -128,7 +134,8 @@ presented_value :: proc(e: ^Engine, id: Node_Id, property: Property) -> (Value, 
 @(private)
 present :: proc(e: ^Engine, node, parent: ^Record, previous: ^Computed_Style, now: f64) -> Computed_Style {
     result := node.presented
-    if !e.environment.reduced_motion { result = apply_animations(e, node, parent, now, result) }
+    if !e.environment.reduced_motion && len(node.animations) > 0 { result = apply_animations(e, node, parent, now, result) }
+    if node.changed == {} && node.tweening == {} { return result }
     configs: [Property]Transition
     configured := build_transitions(e, node, &configs)
     for p in Property {
@@ -189,7 +196,7 @@ present :: proc(e: ^Engine, node, parent: ^Record, previous: ^Computed_Style, no
     return result
 }
 
-@(private)
+@(private, optimization_mode="favor_size")
 present_frame :: proc(e: ^Engine, i: int, now: f64) {
     n := &e.nodes[i]
     if n.visit == 2 { return }
@@ -200,6 +207,28 @@ present_frame :: proc(e: ^Engine, i: int, now: f64) {
         present_frame(e, pi, now)
         parent = &e.nodes[pi]
     }
+    if n.initialized && !n.present_dirty && n.changed == {} && n.tweening == {} && len(n.animations) == 0 && (parent == nil || (parent.restyled & n.inherited_properties) == {}) && (!e.font_size_animated || n.relative == {}) {
+        n.restyled = {}
+        n.visit = 2
+        return
+    }
+    // Fast path: no transitions, no active tweens, no animations, and no inherited/font-size ripple from parent.
+    // In this case presented == pending and restyled == changed, avoiding 4x Computed_Style copies and 3x full property loops.
+    no_motion := len(n.animations) == 0 && len(n.transitions) == 0 && n.tweening == {} &&
+        !n.motion_winners[.Transition_Duration].found && !n.motion_winners[.Transition_Delay].found &&
+        !n.motion_winners[.Transition_Property].found
+    if n.initialized && !n.present_dirty && no_motion &&
+       (parent == nil || (parent.restyled & n.inherited_properties) == {}) &&
+       (!e.font_size_animated || n.relative == {}) &&
+       !(.Font_Size in n.changed) {
+        for p in n.changed {
+            n.presented[p] = n.pending[p]
+        }
+        n.restyled = n.changed
+        n.visit = 2
+        return
+    }
+    n.present_dirty = false
     previous := n.presented
     n.presented = n.pending
     for p in Property {
@@ -216,6 +245,7 @@ present_frame :: proc(e: ^Engine, i: int, now: f64) {
     used_borders(&n.presented)
     n.restyled = {}
     for p in Property { if !n.initialized || previous[p] != n.presented[p] { n.restyled += {p} } }
+    if .Font_Size in n.restyled { e.font_size_animated = true }
     n.visit = 2
 }
 @(private)

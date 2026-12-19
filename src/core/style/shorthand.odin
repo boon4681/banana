@@ -291,6 +291,9 @@ pick_part :: proc(kind: Shorthand_Kind, slot: int, flats: []Flat) -> (pick: Pick
     if slash >= 0 && kind != .Radius {
         return {}, false
     }
+    if flats[0].slash || flats[0].declaration == nil {
+        return {}, false
+    }
     first := flats[0].declaration.value
 
     switch kind {

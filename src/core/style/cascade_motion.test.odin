@@ -116,3 +116,50 @@ animation_name_runs_registry_keyframes :: proc(t: ^testing.T) {
     }}}})
     testing.expect_value(t, err, Error.Invalid_Motion)
 }
+
+@(test)
+animation_duration_reads_a_custom_property :: proc(t: ^testing.T) {
+    scene: Scene
+    e := make_engine(&scene); defer destroy(e)
+    attach_node(e, 1)
+    tests: [1]Selector_Test; steps: [1]Selector_Step; selectors: [1]Selector
+    _, err := add_stylesheet(e, {
+        version = IR_VERSION,
+        keyframes = []Keyframes_Desc{{name = "grow", frames = []Keyframe{
+            {offset = 0, declarations = []Declaration{{property = .Width, value = length(0)}}},
+            {offset = 1, declarations = []Declaration{{property = .Width, value = length(100)}}},
+        }}},
+        rules = []Rule{{selectors = class_selector(tests[:], steps[:], selectors[:], "unused"), motion = []Motion_Declaration{
+            {property = .Animation_Duration, items = []Motion_Item{{seconds = 1}}},
+        }}},
+    })
+    testing.expect_value(t, err, Error.None)
+    testing.expect_value(t, set_inline_motion(e, 1, []Motion_Declaration{
+        {property = .Animation_Name, items = []Motion_Item{{name = "grow"}}},
+        {property = .Animation_Duration, items = []Motion_Item{{seconds = 10, variable = "--d"}}},
+        {property = .Animation_Timing_Function, items = []Motion_Item{{}}},
+    }), Error.None)
+    set_inline_custom(e, 1, []Custom_Declaration{{name = "--d", declaration = {value = number(2)}}})
+    update(e, 0); update(e, 1)
+    c, _ := presented_style(e, 1)
+    testing.expect_value(t, c[.Width], length(50))
+
+    // halfway through stays halfway, then the rest run at the new speed
+    set_inline_custom(e, 1, []Custom_Declaration{{name = "--d", declaration = {value = number(4)}}})
+    update(e, 1)
+    c, _ = presented_style(e, 1)
+    testing.expect_value(t, c[.Width], length(50))
+    update(e, 2)
+    c, _ = presented_style(e, 1)
+    testing.expect_value(t, c[.Width], length(75))
+
+    // a missing or negative var fall back to the item seconds
+    set_inline_custom(e, 1, []Custom_Declaration{{name = "--d", declaration = {value = number(-1)}}})
+    update(e, 2); update(e, 3)
+    c, _ = presented_style(e, 1)
+    testing.expect_value(t, c[.Width], length(85))
+
+    testing.expect_value(t, set_inline_motion(e, 1, []Motion_Declaration{
+        {property = .Animation_Duration, items = []Motion_Item{{variable = "d"}}},
+    }), Error.Invalid_Motion)
+}

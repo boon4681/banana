@@ -344,7 +344,7 @@ resolve_mix :: proc(c: Context, p: Property, d: Declaration, depth: int) -> (v: 
     for i in 0 ..< 2 {
         flats: Flats
         substitute_tokens(c, d.tokens[i:i + 1], &flats, depth + 1) or_return
-        if flats.count != 1 || flats.items[0].slash {
+        if flats.count != 1 || flats.items[0].slash || flats.items[0].comma {
             return {}, false
         }
         value := resolve_flat(c, p, flats.items[0], depth) or_return
