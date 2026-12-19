@@ -39,3 +39,12 @@
 [submodule "libc/libwebp"]
 	path = libc/libwebp
 	url = https://github.com/webmproject/libwebp.git
+[submodule "libc/dav1d"]
+	path = libc/dav1d
+	url = https://code.videolan.org/videolan/dav1d.git
+[submodule "libc/opus"]
+	path = libc/opus
+	url = https://github.com/xiph/opus.git
+[submodule "libc/nestegg"]
+	path = libc/nestegg
+	url = https://github.com/mozilla/nestegg.git
