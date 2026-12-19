@@ -40,7 +40,7 @@ draw :: proc(p: painter.Painter, root: ^Node) {
         _part = box
     }
     build_start := common.profile_begin(.Build_Ctx)
-    ctx := build(root)
+    ctx := build(root, need_inverse = false)
     common.profile_end(.Build_Ctx, build_start)
     walk_start := common.profile_begin(.Paint_Walk)
     draw_ctx(p, &ctx)
@@ -65,7 +65,7 @@ _draw_ghost :: proc(p: painter.Painter) {
     fade.color[3][3] = GHOST_OPACITY
     painter.push_transform(p, common.Transform{translate = {_ghost.x - n.rect.x, _ghost.y - n.rect.y}, scale = {1, 1}}, {0, 0})
     painter.push_layer(p, extent(n, n.rect), fade)
-    ctx := build(n)
+    ctx := build(n, need_inverse = false)
     draw_ctx(p, &ctx)
     painter.pop_layer(p)
     painter.pop_transform(p)

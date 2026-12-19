@@ -33,6 +33,15 @@ _active: ^GLFW_State // active state for one thread multiple windows
 @(private = "file")
 _live_windows: int // counter for internal
 
+when ODIN_OS == .Windows {
+    foreign import _winmm "system:Winmm.lib"
+    @(default_calling_convention = "system")
+    foreign _winmm {
+        timeBeginPeriod :: proc(uPeriod: u32) -> u32 ---
+        timeEndPeriod   :: proc(uPeriod: u32) -> u32 ---
+    }
+}
+
 // "c" create a memory leak cuz the heap context is not the same
 // so odin free the wrong memory create segfault or memory corrupt
 @(private = "file", thread_local)
@@ -95,7 +104,11 @@ _init :: proc(
         DwmEnableBlurBehindWindow(glfw.GetWin32Window(_active.handle), &blur)
         DeleteObject(region)
     }
-    intrinsics.atomic_add(&_live_windows, 1)
+    if intrinsics.atomic_add(&_live_windows, 1) == 0 {
+        when ODIN_OS == .Windows {
+            timeBeginPeriod(1)
+        }
+    }
 
     return render.Render_Interface {
         state            = cast(rawptr)(_active),
@@ -125,7 +138,12 @@ _shutdown :: proc() {
     _current_context = nil
     glfw.DestroyWindow(_active.handle)
     _active.handle = nil
-    if intrinsics.atomic_sub(&_live_windows, 1) == 1 do glfw.Terminate()
+    if intrinsics.atomic_sub(&_live_windows, 1) == 1 {
+        when ODIN_OS == .Windows {
+            timeEndPeriod(1)
+        }
+        glfw.Terminate()
+    }
 }
 
 @(private = "file")

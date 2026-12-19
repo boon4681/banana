@@ -12,7 +12,42 @@ _Smooth :: struct {
     holder: ^Node,
     from:   [2]f32,
     target: [2]f32,
+    vel:    [2]f32, // initial velocity in px/s (preserves momentum across repeated wheel ticks)
     start:  time.Tick,
+}
+
+@(private = "file")
+_hermite_pos :: proc(from, target, vel: [2]f32, t: f32) -> [2]f32 {
+    t2 := t * t
+    t3 := t2 * t
+    h00 := 2 * t3 - 3 * t2 + 1
+    h10 := t3 - 2 * t2 + t
+    h01 := -2 * t3 + 3 * t2
+    return from * h00 + (vel * SMOOTH_SECONDS) * h10 + target * h01
+}
+
+@(private = "file")
+_hermite_vel :: proc(from, target, vel: [2]f32, t: f32) -> [2]f32 {
+    t2 := t * t
+    dh00 := 6 * t2 - 6 * t
+    dh10 := 3 * t2 - 4 * t + 1
+    dh01 := -6 * t2 + 6 * t
+    return ((from - target) * dh00 + (vel * SMOOTH_SECONDS) * dh10) / SMOOTH_SECONDS
+}
+
+@(private = "file")
+_clamp_vel :: proc(v, delta: [2]f32) -> [2]f32 {
+    out := v
+    max_v := delta * (3.0 / SMOOTH_SECONDS)
+    for axis in 0 ..< 2 {
+        d := delta[axis]
+        if d == 0 || out[axis] * d <= 0 {
+            out[axis] = 0
+        } else if abs(out[axis]) > abs(max_v[axis]) {
+            out[axis] = max_v[axis]
+        }
+    }
+    return out
 }
 
 @(private, thread_local)
@@ -61,12 +96,27 @@ smooth_to :: proc(n: ^Node, x, y: f32) -> (moved: bool) {
     if wanted == target(holder) do return false
     now := time.tick_now()
     if i := _smooth_index(holder); i >= 0 {
+        cur := _smooth[i]
+        elapsed := f32(time.duration_seconds(time.tick_diff(cur.start, now)))
+        t := clamp(elapsed / SMOOTH_SECONDS, 0, 1)
+        delta := wanted - port.offset
+        vel: [2]f32
+        if t <= 0 && port.offset == cur.from {
+            // Multiple wheel ticks before the first animation frame: treat as a fresh impulse.
+            vel = delta * (3.0 / SMOOTH_SECONDS)
+        } else {
+            vel = _clamp_vel(_hermite_vel(cur.from, cur.target, cur.vel, t), delta)
+        }
         _smooth[i].from = port.offset
         _smooth[i].target = wanted
+        _smooth[i].vel = vel
         _smooth[i].start = now
     } else {
         if _smooth == nil do _smooth = make([dynamic]_Smooth, runtime.default_allocator())
-        append(&_smooth, _Smooth{holder = holder, from = port.offset, target = wanted, start = now})
+        delta := wanted - port.offset
+        // Initial velocity 3*delta/T makes the cubic Hermite identical to ease-out cubic 1-(1-t)^3.
+        vel := delta * (3.0 / SMOOTH_SECONDS)
+        append(&_smooth, _Smooth{holder = holder, from = port.offset, target = wanted, vel = vel, start = now})
         holder->add_hook(.Before_Free, _smooth_freed)
     }
     holder->damage()
@@ -83,9 +133,8 @@ _animate :: proc(now: time.Tick) {
     for i := len(_smooth) - 1; i >= 0; i -= 1 {
         entry := _smooth[i]
         holder := entry.holder
-        t := min(f32(time.duration_seconds(time.tick_diff(entry.start, now))) / SMOOTH_SECONDS, 1)
-        eased := 1 - (1 - t) * (1 - t) * (1 - t)
-        at := entry.from + (entry.target - entry.from) * eased
+        t := clamp(f32(time.duration_seconds(time.tick_diff(entry.start, now))) / SMOOTH_SECONDS, 0, 1)
+        at := entry.target if t >= 1 else _hermite_pos(entry.from, entry.target, entry.vel, t)
         before := holder.scroll.offset
         holder.scroll.move(holder, at.x, at.y)
         if holder.scroll.offset != before do holder->damage()

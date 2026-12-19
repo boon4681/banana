@@ -55,8 +55,8 @@ is_fixed_containing_block :: proc(n: ^Node) -> bool {
     return s.filter != nil || s.transform != common.IDENTITY_TRANSFORM
 }
 
-build :: proc(root: ^Node, allocator := context.temp_allocator) -> Stacking_Context {
-    return build_ctx(root, nil, common.Mat3X3_IDENTITY, common.Mat3X3_IDENTITY, true, allocator)
+build :: proc(root: ^Node, allocator := context.temp_allocator, need_inverse := true) -> Stacking_Context {
+    return build_ctx(root, nil, common.Mat3X3_IDENTITY, common.Mat3X3_IDENTITY, true, allocator, need_inverse = need_inverse)
 }
 
 @(private, optimization_mode="favor_size")
@@ -70,6 +70,7 @@ build_ctx :: proc(
     layer: ^Pending = nil,
     fixed_neg: ^[dynamic]Pending = nil,
     fixed_pos: ^[dynamic]Pending = nil,
+    need_inverse := true,
 ) -> Stacking_Context {
     t := node.Resolve_Transform(n)
     local, world, inverse: common.Mat3x3
@@ -82,7 +83,9 @@ build_ctx :: proc(
     } else {
         local = common.transform_at_matrix(t, {n.rect.x, n.rect.y})
         world = parent_world * local
-        inverse, invertible = common.affine_inverse(world)
+        if need_inverse {
+            inverse, invertible = common.affine_inverse(world)
+        }
     }
     ctx := Stacking_Context{
         node = n,
@@ -96,6 +99,9 @@ build_ctx :: proc(
     }
     if layer != nil {
         ctx.bars = layer.bars
+        return ctx
+    }
+    if len(n.children) == 0 {
         return ctx
     }
 
@@ -124,12 +130,12 @@ build_ctx :: proc(
     neg_out: [dynamic]Stacking_Context
     if len(neg) > 0 {
         neg_out = make([dynamic]Stacking_Context, 0, len(neg), allocator)
-        for p in neg do append(&neg_out, build_ctx(p.node, p.clips, world, inverse, invertible, allocator, nil, f_neg, f_pos))
+        for p in neg do append(&neg_out, build_ctx(p.node, p.clips, world, inverse, invertible, allocator, nil, f_neg, f_pos, need_inverse))
     }
     pos_out: [dynamic]Stacking_Context
     if len(pos) > 0 {
         pos_out = make([dynamic]Stacking_Context, 0, len(pos), allocator)
-        for &p in pos do append(&pos_out, build_ctx(p.node, p.clips, world, inverse, invertible, allocator, &p if p.layer else nil, f_neg, f_pos))
+        for &p in pos do append(&pos_out, build_ctx(p.node, p.clips, world, inverse, invertible, allocator, &p if p.layer else nil, f_neg, f_pos, need_inverse))
     }
 
     if owns_fixed {
@@ -137,7 +143,7 @@ build_ctx :: proc(
             if len(neg_out) == 0 do neg_out = make([dynamic]Stacking_Context, 0, len(hoisted_neg), allocator)
             for i := 0; i < len(hoisted_neg); i += 1 {
                 p := hoisted_neg[i]
-                append(&neg_out, build_ctx(p.node, nil, world, inverse, invertible, allocator, nil, f_neg, f_pos))
+                append(&neg_out, build_ctx(p.node, nil, world, inverse, invertible, allocator, nil, f_neg, f_pos, need_inverse))
             }
             slice.stable_sort_by(neg_out[:], less_ctx_z)
         }
@@ -145,7 +151,7 @@ build_ctx :: proc(
             if len(pos_out) == 0 do pos_out = make([dynamic]Stacking_Context, 0, len(hoisted_pos), allocator)
             for i := 0; i < len(hoisted_pos); i += 1 {
                 p := hoisted_pos[i]
-                append(&pos_out, build_ctx(p.node, nil, world, inverse, invertible, allocator, nil, f_neg, f_pos))
+                append(&pos_out, build_ctx(p.node, nil, world, inverse, invertible, allocator, nil, f_neg, f_pos, need_inverse))
             }
             slice.stable_sort_by(pos_out[:], less_ctx_z)
         }
@@ -164,6 +170,7 @@ collect :: proc(
     fixed_neg, fixed_pos: ^[dynamic]Pending,
     allocator: runtime.Allocator
 ) {
+    clips_snap: []^Node
     for c in n.children {
         if c.freed || node.is_hidden(c) do continue
         if is_stacking_context(c) {
@@ -171,12 +178,18 @@ collect :: proc(
                 // a fixed node escapes intermediate stacking-context clips up to its fixed containing block
                 append(c.z_index < 0 ? fixed_neg : fixed_pos, Pending{node = c, clips = nil})
             } else {
-                p := Pending{node = c, clips = slice.clone(clip_stack[:], allocator)}
+                if len(clip_stack) > 0 && clips_snap == nil {
+                    clips_snap = slice.clone(clip_stack[:], allocator)
+                }
+                p := Pending{node = c, clips = clips_snap}
                 append(c.z_index < 0 ? neg : pos, p)
             }
         } else if node.Resolve_Absolute(c) {
             // css paint it with the positioned z-index 0 layers, so a later stacking context in flow can't cover it
-            p := Pending{node = c, clips = slice.clone(clip_stack[:], allocator), layer = true}
+            if len(clip_stack) > 0 && clips_snap == nil {
+                clips_snap = slice.clone(clip_stack[:], allocator)
+            }
+            p := Pending{node = c, clips = clips_snap, layer = true}
             // the layer paint its own flow, so the scrollbars inside it go with it, not under it in the parent
             inner := make([dynamic]Pending, allocator)
             at := len(pos)
