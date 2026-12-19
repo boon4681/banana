@@ -2,7 +2,6 @@ package box
 
 import "src:core/node"
 import "src:core/painter"
-import "src:core/events"
 
 BANANA_COMPONENT      :: true
 BANANA_COMPONENT_TYPE :: ^Box
@@ -13,8 +12,6 @@ Box_Style :: struct {
 
 Box :: struct {
     using node: Node,
-    onmousedown: proc(self: ^Box, e: ^events.Mouse_Event),
-
     style: proc(self: ^Box) -> ^Box_Style
 }
 
@@ -27,13 +24,7 @@ New :: proc(style: Box_Style = {}, key: Maybe(string) = nil) -> ^Box {
     _apply_div_defaults(n)
     n.draw = transmute(proc(self: ^Node))_box_draw
     n.on_free = transmute(proc(self: ^Node))_box_free
-    n->on(events.MOUSE_DOWN_EVENT, _on_down)
     return n
-}
-
-@(private="file")
-_from_signal :: proc(s: ^events.Event_Signal) -> ^Box {
-    return auto_cast(s.current_target)
 }
 
 // Approximate CSS block and inline flow with Yoga.
@@ -55,21 +46,18 @@ _get_style :: proc(self: ^Box) -> ^Box_Style {
 }
 
 @(private="file")
-_on_down :: proc(s: ^events.Event_Signal) {
-    n := _from_signal(s)
-    e := events.Mouse_Event{base = s, payload = auto_cast(s.data)}
-    if n.onmousedown != nil do n->onmousedown(&e)
-}
-
-@(private="file")
 _box_draw :: proc(self: ^Box) {
-    style := self->style()
+    style := cast(^Box_Style)self._internal_style
     radius := node.Resolve_Corner_Radius(self)
     p := painter.get()
     painter.decoration_under(p, self.rect, radius, style.decoration)
-    painter.rect(p, self.rect, style.background, radius)
+    if style.background.a > 0 {
+        painter.rect(p, self.rect, style.background, radius)
+    }
     painter.decoration_fill(p, self.rect, node.padding_box(self), radius, style.decoration)
-    painter.border_sides(p, self.rect, style.border_color, style.border_width, radius)
+    if style.border_width != 0 {
+        painter.border_sides(p, self.rect, style.border_color, style.border_width, radius)
+    }
     painter.decoration_over(p, self.rect, radius, style.decoration)
 }
 
