@@ -22,7 +22,21 @@ test_layout_width_preserves_fractional_measurement :: proc(t: ^testing.T) {
     testing.expect_value(t, _resolve_layout_width_em(5.95, true, 60, 10), f32(5.95))
 
     // A real resize is not pixel rounding and must use the new rectangle.
-    testing.expect_value(t, _resolve_layout_width_em(5.95, true, 80, 10), f32(8))
+    testing.expect_value(t, _resolve_layout_width_em(5.95, true, 80, 10), (80 + WRAP_SLACK) / 10)
+}
+
+@(test)
+a_line_measured_a_hair_over_its_snapped_rect_still_fits :: proc(t: ^testing.T) {
+    widest_em := f32(12.000001)
+    testing.expect(t, _resolve_layout_width_em(1055.3333 / 14, true, 168, 14) >= widest_em)
+    testing.expect(t, _resolve_layout_width_em(1055.3333 / 14, true, 167, 14) < widest_em)
+}
+
+@(test)
+measured_text_width_rounds_up_to_the_layout_unit :: proc(t: ^testing.T) {
+    testing.expect_value(t, _ceil_layout_unit(168.00002), f32(168 + 1.0 / 64))
+    testing.expect_value(t, _ceil_layout_unit(168), f32(168))
+    testing.expect(t, _ceil_layout_unit(12.000001 * 14) >= 12.000001 * 14)
 }
 
 @(test)

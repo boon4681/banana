@@ -8,6 +8,7 @@ import "src:core/telemetry"
 import "src:core/input"
 import "src:core/node"
 import "src:core/painter"
+import "src:core/render"
 import "src:core/text"
 import YG "src:yoga"
 
@@ -19,6 +20,9 @@ Text_Node :: struct {
 }
 
 SELECTION_COLOR :: common.Color{60, 110, 220, 255}
+LAYOUT_UNIT :: f32(1.0 / 64)
+WRAP_SLACK :: LAYOUT_UNIT
+
 
 @(private = "file")
 _Text_Data :: struct {
@@ -30,6 +34,7 @@ _Text_Data :: struct {
     shaped_white_space: node.White_Space,
     shaped_spacing: f32,
     shaped_fit:     f32,
+    shaped_revision: u64,
 
     lines:          []text.Line,
     lines_max_w_em: f32,
@@ -118,6 +123,11 @@ _set_text :: proc(self: ^Text_Node, s: string) {
 @(private = "file")
 _free :: proc(self: ^Text_Node) {
     d := _data(self)
+    if render.RENDERER.destroy_glyph_mesh != nil {
+        if d.glyph_cache.mesh.idx != 0 do render.RENDERER.destroy_glyph_mesh(&d.glyph_cache.mesh)
+        if d.robin_cache.mesh.idx != 0 do render.RENDERER.destroy_glyph_mesh(&d.robin_cache.mesh)
+        if d.msdf_cache.mesh.idx != 0 do render.RENDERER.destroy_glyph_mesh(&d.msdf_cache.mesh)
+    }
     delete(d.str)
     text.shaped_destroy(&d.shaped)
     delete(d.lines)
@@ -163,9 +173,14 @@ _ensure_current :: proc(self: ^Text_Node, laying_out := false) -> (^_Text_Data, 
 }
 
 @(private)
+_ceil_layout_unit :: proc(px: f32) -> f32 {
+    return math.ceil(px / LAYOUT_UNIT) * LAYOUT_UNIT
+}
+
+@(private)
 _resolve_layout_width_em :: proc(measured_w_em: f32, measured_w_valid: bool, width, size: f32) -> f32 {
     actual := f32(math.F32_MAX)
-    if width > 0 do actual = width / size
+    if width > 0 do actual = (width + WRAP_SLACK) / size
     // Yoga may measure at a fractional width and pixel-round the final rect.
     // Keep the measured width in that case so line count, node height, drawing,
     // and scroll extent all describe the same layout.
@@ -233,8 +248,10 @@ _ensure_shaped :: proc(self: ^Text_Node, st: node.Text_Style) {
     if font == nil do return
     spacing := st.letter_spacing / st.font_size if st.font_size > 0 else 0
     fit := _ellipsis_width_em(self, st)
+    revision := text.fallback_revision()
     if d.shaped_font == font && d.shaped_weight == weight && d.shaped_transform == st.transform &&
-       d.shaped_white_space == st.white_space && d.shaped_spacing == spacing && d.shaped_fit == fit {
+       d.shaped_white_space == st.white_space && d.shaped_spacing == spacing && d.shaped_fit == fit &&
+       d.shaped_revision == revision {
         return
     }
     spaces := _spaces(st.white_space)
@@ -258,6 +275,7 @@ _ensure_shaped :: proc(self: ^Text_Node, st: node.Text_Style) {
     d.shaped_white_space = st.white_space
     d.shaped_spacing = spacing
     d.shaped_fit = fit
+    d.shaped_revision = revision
     _invalidate_layout(d)
 }
 
@@ -398,6 +416,11 @@ _draw_decoration :: proc(d: ^_Text_Data, p: painter.Painter, st: node.Text_Style
 @(private = "file")
 _ensure_lines :: proc(d: ^_Text_Data, max_w_em: f32) -> []text.Line {
     if d.lines_valid && d.lines_max_w_em == max_w_em do return d.lines
+    // Fast-path: a single-line paragraph that fits within both the old and new width cannot change breaks.
+    if d.lines_valid && len(d.lines) == 1 && d.lines[0].width <= max_w_em {
+        d.lines_max_w_em = max_w_em
+        return d.lines
+    }
     when common.FRAME_PROFILE {
         if d.lines_valid {
             common.profile_count(.Reline_Width)
@@ -406,11 +429,21 @@ _ensure_lines :: proc(d: ^_Text_Data, max_w_em: f32) -> []text.Line {
             common.profile_count(.Reline_Invalid)
         }
     }
+    next := text.break_lines(&d.shaped, max_w_em, context.allocator)
+    same := d.lines_valid && len(next) == len(d.lines)
+    if same {
+        for l, i in next {
+            if l != d.lines[i] {
+                same = false
+                break
+            }
+        }
+    }
     delete(d.lines)
-    d.lines = text.break_lines(&d.shaped, max_w_em, context.allocator)
+    d.lines = next
     d.lines_max_w_em = max_w_em
     d.lines_valid = true
-    d.quads_valid = false
+    if !same do d.quads_valid = false
     return d.lines
 }
 
@@ -508,7 +541,7 @@ _measure :: proc(self: ^Text_Node, w: f32, w_mode: node.MeasureMode, h: f32, h_m
     }
 
     max_w_em := f32(math.F32_MAX)
-    if _wraps(st) && w_mode != .Undefined && !math.is_nan(w) && w > 0 do max_w_em = w / size
+    if _wraps(st) && w_mode != .Undefined && !math.is_nan(w) && w > 0 do max_w_em = (w + WRAP_SLACK) / size
     d.measured_w_em = max_w_em
     d.measured_w_valid = true
 
@@ -516,7 +549,7 @@ _measure :: proc(self: ^Text_Node, w: f32, w_mode: node.MeasureMode, h: f32, h_m
     widest: f32 = 0
     for l in lines do widest = max(widest, l.width)
 
-    out_w = widest * size
+    out_w = _ceil_layout_unit(widest * size)
     out_h = f32(len(lines)) * _line_height_em(st) * size
     if w_mode == .AtMost && _align(st) > 0 && !math.is_nan(w) && !math.is_inf(w) do out_w = max(out_w, w)
 
@@ -556,18 +589,22 @@ _draw :: proc(self: ^Text_Node) {
 
     scale := painter.pixel_scale(p)
     lh := _line_height_em(st)
+    align := _align(st)
+    // _ensure_lines already invalidates d.quads_valid when line breaks change, and left-aligned
+    // lines always start at pen = r.x regardless of subpixel rounding jitter on r.w.
+    width_ok := align == 0 || d.quad_rect.w == r.w
     geometry_matches := d.quads_valid &&
-    d.quad_rect.w == r.w &&
+    width_ok &&
     d.quad_font == st.font &&
     d.quad_font_size == size &&
     d.quad_weight == st.font_weight &&
     d.quad_line_h == lh &&
     d.quad_scale_y == scale.y &&
-    d.quad_align == _align(st)
+    d.quad_align == align
 
     when common.FRAME_PROFILE {
         if !d.quads_valid                   do common.profile_count(.Miss_Valid)
-        else if d.quad_rect.w != r.w        do common.profile_count(.Miss_Rect_W)
+        else if !width_ok                   do common.profile_count(.Miss_Rect_W)
         else if d.quad_font != st.font      do common.profile_count(.Miss_Font)
         else if d.quad_font_size != size    do common.profile_count(.Miss_Size)
         else if d.quad_weight != st.font_weight do common.profile_count(.Miss_Weight)
@@ -598,6 +635,7 @@ _draw :: proc(self: ^Text_Node) {
         return
     }
 
+    build_start := common.profile_begin(.Glyph_Build)
     total_glyphs := 0
     for word in d.shaped.words {
         total_glyphs += len(word.glyphs)
@@ -765,6 +803,7 @@ _draw :: proc(self: ^Text_Node) {
     d.quad_align = _align(st)
     d.quads_valid = true
     d.quad_version += 1
+    common.profile_end(.Glyph_Build, build_start)
 
     _draw_cached(d, p, st)
 }
