@@ -27,6 +27,24 @@ Flush_Stats :: struct {
 _queue: [dynamic]Node_Id
 
 @(private="file", thread_local)
+_flush_roots: [dynamic]Node_Id
+@(private="file", thread_local)
+_flush_pre: [dynamic]Node_Id
+@(private="file", thread_local)
+_flush_user: [dynamic]Node_Id
+@(private="file", thread_local)
+_flush_held: [dynamic]Node_Id
+
+@(private)
+_free_queue_scratch :: proc() {
+    delete(_flush_roots)
+    delete(_flush_pre)
+    delete(_flush_user)
+    delete(_flush_held)
+    _flush_roots, _flush_pre, _flush_user, _flush_held = nil, nil, nil, nil
+}
+
+@(private="file", thread_local)
 _flushing: bool
 
 @(private="file", thread_local)
@@ -45,36 +63,34 @@ flush :: proc(budget := DEFAULT_BUDGET) -> (stats: Flush_Stats) {
     _flush_id += 1
     start := time.tick_now()
 
-    roots, pre, user, held: [dynamic]Node_Id
+    clear(&_flush_roots)
+    clear(&_flush_pre)
+    clear(&_flush_user)
+    clear(&_flush_held)
 
     for len(_queue) > 0 {
         if _over_budget(budget, start, stats.ran) {
             stats.exhausted = true
             break
         }
-        roots, _queue = _queue, roots
+        _flush_roots, _queue = _queue, _flush_roots
         clear(&_queue)
 
-        clear(&pre)
-        clear(&user)
-        for root in roots {
+        clear(&_flush_pre)
+        clear(&_flush_user)
+        for root in _flush_roots {
             if r := _node(root); r != nil do r.queued = false
-            _collect(root, &pre, &user)
+            _collect(root, &_flush_pre, &_flush_user)
         }
 
-        if !_run_batch(pre[:], budget, start, &stats, &held) {
-            for id in user do append(&held, id)
+        if !_run_batch(_flush_pre[:], budget, start, &stats, &_flush_held) {
+            for id in _flush_user do append(&_flush_held, id)
             break
         }
-        if !_run_batch(user[:], budget, start, &stats, &held) do break
+        if !_run_batch(_flush_user[:], budget, start, &stats, &_flush_held) do break
     }
 
-    for id in held do _schedule(id)
-
-    delete(roots)
-    delete(pre)
-    delete(user)
-    delete(held)
+    for id in _flush_held do _schedule(id)
 
     _flushing = false
     stats.remaining = len(_queue)

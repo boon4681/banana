@@ -39,8 +39,9 @@ Reactive :: struct {
     children:      [dynamic]Node_Id,
     pending_child: bool,
 
-    sources:   [dynamic]Node_Id,
-    observers: [dynamic]Node_Id,
+    sources:      [dynamic]Node_Id,
+    observers:    [dynamic]Node_Id,
+    track_cursor: int,
 
     flush_id: u32,
     runs:     u16,
@@ -77,8 +78,8 @@ _is_effect :: proc(kind: Kind) -> bool {
     return kind == .Pre_Effect || kind == .User_Effect
 }
 
-@(private)
-_node :: proc(id: Node_Id) -> ^Reactive {
+@(private, optimization_mode="favor_size")
+_node :: #force_inline proc(id: Node_Id) -> ^Reactive {
     if id.gen == 0 || int(id.slot) >= len(_slots) do return nil
     n := _slots[id.slot]
     if n.gen != id.gen || !n.alive do return nil
@@ -97,6 +98,17 @@ detach :: proc() -> Owner_Scope {
     _active_effect, _active_reaction = {}, {}
     _untracked = false
     return saved
+}
+
+// detach only signal-graph ownership while keeping dependency tracking active
+detach_owner :: proc() -> Node_Id {
+    saved := _active_effect
+    _active_effect = {}
+    return saved
+}
+
+attach_owner :: proc(saved: Node_Id) {
+    _active_effect = saved
 }
 
 attach :: proc(saved: Owner_Scope) {
@@ -141,6 +153,7 @@ _alloc :: proc(
     clear(&n.sources)
     clear(&n.observers)
     clear(&n.children)
+    n.track_cursor = 0
 
     id := Node_Id{slot, gen}
     if parent := _node(_active_effect); parent != nil {
@@ -207,7 +220,7 @@ _destroy_children :: proc(id: Node_Id) {
     }
 }
 
-@(private)
+@(private, optimization_mode="favor_size")
 _track :: proc(source: Node_Id) {
     if _untracked do return
     obs := _node(_active_reaction)
@@ -215,11 +228,45 @@ _track :: proc(source: Node_Id) {
     src := _node(source)
     if src == nil do return
 
-    for s in obs.sources {
-        if s == source do return
+    cursor := obs.track_cursor
+    if cursor < len(obs.sources) && obs.sources[cursor] == source {
+        obs.track_cursor = cursor + 1
+        return
+    }
+    for i in 0 ..< cursor {
+        if obs.sources[i] == source do return
+    }
+    for i in cursor + 1 ..< len(obs.sources) {
+        if obs.sources[i] == source {
+            obs.sources[i], obs.sources[cursor] = obs.sources[cursor], obs.sources[i]
+            obs.track_cursor = cursor + 1
+            return
+        }
     }
     append(&obs.sources, source)
+    if cursor < len(obs.sources) - 1 {
+        last := len(obs.sources) - 1
+        obs.sources[last], obs.sources[cursor] = obs.sources[cursor], obs.sources[last]
+    }
+    obs.track_cursor = cursor + 1
     append(&src.observers, _active_reaction)
+}
+
+@(private)
+_trim_sources :: proc(id: Node_Id, keep: int) {
+    n := _node(id)
+    if n == nil || keep >= len(n.sources) do return
+    for i in keep ..< len(n.sources) {
+        src := _node(n.sources[i])
+        if src == nil do continue
+        for j in 0 ..< len(src.observers) {
+            if src.observers[j] == id {
+                unordered_remove(&src.observers, j)
+                break
+            }
+        }
+    }
+    resize(&n.sources, keep)
 }
 
 @(private)
@@ -239,7 +286,7 @@ _clear_sources :: proc(id: Node_Id) {
     clear(&n.sources)
 }
 
-@(private)
+@(private, optimization_mode="favor_size")
 _bump :: proc(id: Node_Id) {
     n := _node(id)
     if n == nil do return
@@ -248,7 +295,7 @@ _bump :: proc(id: Node_Id) {
     for o in n.observers do _mark(o, .Dirty)
 }
 
-@(private)
+@(private, optimization_mode="favor_size")
 _mark :: proc(id: Node_Id, status: Status) {
     n := _node(id)
     if n == nil || n.status >= status do return
@@ -264,7 +311,7 @@ _mark :: proc(id: Node_Id, status: Status) {
     }
 }
 
-@(private)
+@(private, optimization_mode="favor_size")
 _check_dirty :: proc(id: Node_Id) -> bool {
     n := _node(id)
     if n == nil do return false
@@ -300,7 +347,7 @@ _update_derived :: proc(id: Node_Id) {
     if _check_dirty(id) do _run(id)
 }
 
-@(private)
+@(private, optimization_mode="favor_size")
 _run :: proc(id: Node_Id) {
     n := _node(id)
     if n == nil || n.run == nil do return
@@ -318,7 +365,7 @@ _run :: proc(id: Node_Id) {
         }
     }
 
-    _clear_sources(id)
+    n.track_cursor = 0
     n.status = .Clean
     n.evaluating = true
 
@@ -335,7 +382,12 @@ _run :: proc(id: Node_Id) {
     _active_effect = prev_effect
     _untracked = prev_untracked
 
-    if n = _node(id); n != nil do n.evaluating = false
+    if n = _node(id); n != nil {
+        n.evaluating = false
+        if n.track_cursor < len(n.sources) {
+            _trim_sources(id, n.track_cursor)
+        }
+    }
 
     n = _node(id)
     if n == nil do return
@@ -344,7 +396,10 @@ _run :: proc(id: Node_Id) {
         if changed {
             _write_version += 1
             n.wv = _write_version
-            for o in n.observers do _mark(o, .Dirty)
+            for o in n.observers {
+                if ob := _node(o); ob != nil && ob.evaluating do continue
+                _mark(o, .Dirty)
+            }
         }
     } else {
         n.wv = _write_version
@@ -371,6 +426,7 @@ free_graph :: proc() {
     _retired = nil
     delete(_slots)
     delete(_free_slots)
+    _free_queue_scratch()
     delete(_queue)
     _slots, _free_slots, _queue = nil, nil, nil
     _active_reaction, _active_effect = {}, {}
