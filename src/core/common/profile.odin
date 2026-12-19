@@ -16,9 +16,9 @@ Profile_Counter :: telemetry.Counter
 @(private = "file", thread_local)
 _counters: [Profile_Counter]int
 
-profile_count :: proc(c: Profile_Counter) {
-	when FRAME_PROFILE do _counters[c] += 1
-	telemetry.count(c)
+profile_count :: proc(c: Profile_Counter, by := 1) {
+	when FRAME_PROFILE do _counters[c] += by
+	telemetry.count(c, by)
 }
 
 // One-shot printf for narrowing down why a cache key keeps changing.
@@ -33,7 +33,7 @@ profile_note :: proc(label: string, old, new: f64) {
 	}
 }
 
-// -define:BANANA_GPU_SYNC=true inserts a glFinish() before the swap, draining the GPU into the GPU_Wait zone.
+// -define:BANANA_GPU_SYNC=true drains the GPU before the swap (glFinish, or a D3D11 event query), into the GPU_Wait zone.
 GPU_SYNC :: #config(BANANA_GPU_SYNC, false)
 
 @(private = "file")
@@ -89,6 +89,32 @@ _ZONE_NAMES := [Profile_Zone]string {
 	.Notify_Layout  = "Notify_Layout",
 	.Node_Process   = "Node_Process",
 	.Inspector      = "Inspector",
+	.Event_Loop     = "Event_Loop",
+	.Signal_Flush   = "Signal_Flush",
+	.Deferred       = "Deferred",
+	.Style_Flush    = "Style_Flush",
+	.Style_Settle   = "Style_Settle",
+	.Scroll_Update  = "Scroll_Update",
+	.Paint_Clear    = "Paint_Clear",
+	.Paint_Walk     = "Paint_Walk",
+	.Clip           = "Clip",
+	.Layer_Push     = "Layer_Push",
+	.Layer_Pop      = "Layer_Pop",
+	.Scroll_Draw    = "Scroll_Draw",
+	.Texture_Upload = "Texture_Upload",
+	.Mesh_Upload    = "Mesh_Upload",
+	.Present        = "Present",
+	.Sticky         = "Sticky",
+	.Settle_Damage  = "Settle_Damage",
+	.Release_Pins   = "Release_Pins",
+	.Layer_Alloc    = "Layer_Alloc",
+	.Style_Sync     = "Style_Sync",
+	.Style_Cascade  = "Style_Cascade",
+	.Style_Apply    = "Style_Apply",
+	.Style_Events   = "Style_Events",
+	.Font_Faces     = "Font_Faces",
+	.Glyph_Build    = "Glyph_Build",
+	.Component      = "Component",
 }
 
 profile_end :: proc(zone: Profile_Zone, start: time.Tick) {

@@ -39,6 +39,32 @@ Zone :: enum u8 {
     Notify_Layout,
     Node_Process,
     Inspector,
+    Event_Loop,
+    Signal_Flush,
+    Deferred,
+    Style_Flush,
+    Style_Settle,
+    Scroll_Update,
+    Paint_Clear,
+    Paint_Walk,
+    Clip,
+    Layer_Push,
+    Layer_Pop,
+    Scroll_Draw,
+    Texture_Upload,
+    Mesh_Upload,
+    Present,
+    Sticky,
+    Settle_Damage,
+    Release_Pins,
+    Layer_Alloc,
+    Style_Sync,
+    Style_Cascade,
+    Style_Apply,
+    Style_Events,
+    Font_Faces,
+    Glyph_Build,
+    Component,
 }
 
 Counter :: enum u8 {
@@ -55,6 +81,27 @@ Counter :: enum u8 {
     Reline_Width,
     Outline_Hit,
     Outline_Miss,
+    Layout_Size_Changed,
+    Layout_Scale_Changed,
+    Layout_Root_Dirty,
+    Layout_Settle_Again,
+    Layout_Nodes,
+    Layout_Scrolled,
+    Deferred_Calls,
+    Nodes_Freed,
+    Style_Full_Restyle,
+    Style_Animating,
+    Style_Bindings,
+    Style_State_Change,
+    Style_Tree_Change,
+    Style_Text_Change,
+    Style_Inline_Change,
+    Style_Changes,
+    Style_Layout_Changes,
+    Style_Applied,
+    Style_Reapply,
+    Layer_Slots_Live,
+    Draw_Calls,
 }
 
 Event :: struct {
@@ -62,6 +109,7 @@ Event :: struct {
     dur:   u32,
     zone:  Zone,
     depth: u8,
+    owner: u32,
 }
 
 Zone_Total :: struct {
@@ -151,9 +199,12 @@ Recorder :: struct {
     records:    [Ledger][dynamic]Record,
     painted:    bool,
     has_reason: bool,
-    depth:      int,
-    open:       [MAX_DEPTH]i32,
-    paint_end:  time.Tick,
+    depth:             int,
+    open:              [MAX_DEPTH]i32,
+    owner_zone_depth:  int,
+    owner_zone_starts: [MAX_DEPTH]time.Tick,
+    owner_zone_active: [MAX_DEPTH]bool,
+    paint_end:         time.Tick,
     prev_end:   time.Tick,
     sampled_at: time.Tick,
     private:    u64,
@@ -250,8 +301,10 @@ _reset :: proc(r: ^Recorder, now: time.Tick) {
     f.counters = {}
     clear(&r.events)
     r.depth = 0
+    r.owner_zone_depth = 0
     for i in 0 ..< MAX_DEPTH {
         r.open[i] = -1
+        r.owner_zone_active[i] = false
     }
 }
 
@@ -292,15 +345,15 @@ note_reason :: proc(loc: runtime.Source_Code_Location) {
     }
 }
 
-count :: proc(c: Counter) {
+count :: proc(c: Counter, by := 1) {
     when ENABLED {
         if r := _rec; r != nil {
-            r.frame.counters[c] += 1
+            r.frame.counters[c] += u32(by)
         }
     }
 }
 
-zone_begin :: proc(zone: Zone, now: time.Tick) {
+zone_begin :: proc(zone: Zone, now: time.Tick, owner: u32 = 0) {
     when ENABLED {
         r := _rec
         if r == nil {
@@ -317,7 +370,46 @@ zone_begin :: proc(zone: Zone, now: time.Tick) {
             return
         }
         r.open[d] = i32(len(r.events))
-        append(&r.events, Event{start = _ns(r.frame.start, now), zone = zone, depth = u8(d)})
+        actual_owner := owner if owner != 0 else _owner_now
+        append(&r.events, Event{start = _ns(r.frame.start, now), zone = zone, depth = u8(d), owner = actual_owner})
+    }
+}
+
+owner_zone_begin :: proc(owner: u32) {
+    when ENABLED {
+        r := _rec
+        if r == nil {
+            return
+        }
+        d := r.owner_zone_depth
+        r.owner_zone_depth += 1
+        if d >= MAX_DEPTH {
+            return
+        }
+        if owner == 0 {
+            r.owner_zone_active[d] = false
+            return
+        }
+        now := time.tick_now()
+        r.owner_zone_active[d] = true
+        r.owner_zone_starts[d] = now
+        zone_begin(.Component, now, owner)
+    }
+}
+
+owner_zone_end :: proc() {
+    when ENABLED {
+        r := _rec
+        if r == nil || r.owner_zone_depth == 0 {
+            return
+        }
+        r.owner_zone_depth -= 1
+        d := r.owner_zone_depth
+        if d >= MAX_DEPTH || !r.owner_zone_active[d] {
+            return
+        }
+        r.owner_zone_active[d] = false
+        zone_end(.Component, r.owner_zone_starts[d], time.tick_now())
     }
 }
 
@@ -361,6 +453,8 @@ _commit :: proc(r: ^Recorder) {
     }
     f.memory.private_bytes = r.private
     f.event_count = u32(len(r.events))
+
+    if frame_sink != nil do frame_sink(f, r.events[:], &r.records)
 
     sync.mutex_lock(&_store.mu)
     _store_frame(f, r.events[:], &r.records)

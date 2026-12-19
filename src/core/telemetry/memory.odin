@@ -341,6 +341,10 @@ memory_take_frame :: proc(records: ^[Ledger][dynamic]Record = nil) -> (m: Frame_
 
 sites_read :: proc(out: ^[dynamic]Site) {
     clear(out)
+    if _remote != nil {
+        append(out, .._remote.sites[:])
+        return
+    }
     t := _tracker
     if t == nil {
         return
@@ -356,6 +360,10 @@ sites_read :: proc(out: ^[dynamic]Site) {
 
 owners_read :: proc(out: ^[dynamic]Owner) {
     clear(out)
+    if _remote != nil {
+        append(out, .._remote.owners[:])
+        return
+    }
     t := _tracker
     if t == nil {
         return
@@ -498,6 +506,10 @@ Census_Key :: struct {
 
 census :: proc(out: ^map[Census_Key]Held) {
     clear(out)
+    if _remote != nil {
+        for key, held in _remote.census do out[key] = held
+        return
+    }
     t := _tracker
     if t == nil {
         return
@@ -514,6 +526,7 @@ census :: proc(out: ^map[Census_Key]Held) {
 }
 
 memory_stats :: proc() -> (s: Memory_Stats) {
+    if _remote != nil do return _remote.stats
     t := _tracker
     if t == nil {
         return
