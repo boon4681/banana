@@ -178,6 +178,22 @@ BaseNode :: struct {
     damage_epoch:   u64,
     on:             proc(self: ^BaseNode, type: string, cb: events.Callback, capture := false, once := false) -> uint,
     off:            proc(self: ^BaseNode, type: string, cb: events.Callback),
+    // a left click, or Enter and Space on a focused button
+    onclick:              proc(self: ^BaseNode, e: ^events.Mouse_Event),
+    onmousedown:          proc(self: ^BaseNode, e: ^events.Mouse_Event),
+    ondragstart:          proc(self: ^BaseNode, e: ^events.Drag_Event),
+    ondrag:               proc(self: ^BaseNode, e: ^events.Drag_Event),
+    ondragend:            proc(self: ^BaseNode, e: ^events.Drag_Event),
+    // ondrop only fire when ondragover call e->prevent_default()
+    ondragenter:          proc(self: ^BaseNode, e: ^events.Drag_Event),
+    ondragover:           proc(self: ^BaseNode, e: ^events.Drag_Event),
+    ondragleave:          proc(self: ^BaseNode, e: ^events.Drag_Event),
+    ondrop:               proc(self: ^BaseNode, e: ^events.Drag_Event),
+    onanimationstart:     proc(self: ^BaseNode, e: ^events.Animation_Event),
+    onanimationiteration: proc(self: ^BaseNode, e: ^events.Animation_Event),
+    onanimationend:       proc(self: ^BaseNode, e: ^events.Animation_Event),
+    onanimationcancel:    proc(self: ^BaseNode, e: ^events.Animation_Event),
+
     on_awake:       proc(self: ^BaseNode), // EVENT fired after node being awake
     on_free:        proc(self: ^BaseNode), // EVENT CALLBACK fired before free
     on_layout:      proc(self: ^BaseNode), // EVENT CALLBACK fired before layout update
@@ -286,6 +302,7 @@ Init :: proc(n: ^$T, key: Maybe(string) = nil) {
     n.on = _on
     n.off = _off
     events.bus_init(&n.bus)
+    _listen_handlers(n)
 
     YG.NodeSetContext(n.raw, n)
 }
