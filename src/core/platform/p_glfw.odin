@@ -16,9 +16,10 @@ DIRECTX :: render.RENDERER_NAME == "d3d11"
 
 @(private = "file")
 GLFW_State :: struct {
-    handle:  glfw.WindowHandle,
-    visible: bool,
-    vsync:   bool,
+    handle:   glfw.WindowHandle,
+    visible:  bool,
+    vsync:    bool,
+    windowed: [4]i32,
 }
 
 GLFW_STATE   :: GLFW_State // this is exceptional for native_frame
@@ -224,9 +225,13 @@ _cursors: [Cursor]glfw.CursorHandle
 @(private = "file")
 _set_cursor :: proc(shape: Cursor) {
     if _active == nil || _active.handle == nil do return
+    mode := i32(glfw.CURSOR_HIDDEN) if shape == .None else i32(glfw.CURSOR_NORMAL)
+    if glfw.GetInputMode(_active.handle, glfw.CURSOR) != mode do glfw.SetInputMode(_active.handle, glfw.CURSOR, mode)
+    if shape == .None do return
     if _cursors[shape] == nil {
         glfw_shape: i32
         switch shape {
+        case .None:
         case .Arrow:     glfw_shape = glfw.ARROW_CURSOR
         case .Hand:      glfw_shape = glfw.POINTING_HAND_CURSOR
         case .Text:      glfw_shape = glfw.IBEAM_CURSOR
@@ -264,6 +269,46 @@ _toggle_maximize :: proc() {
     } else {
         glfw.MaximizeWindow(_active.handle)
     }
+}
+
+@(private = "file")
+_is_fullscreen :: proc() -> bool {
+    if _active == nil || _active.handle == nil do return false
+    return glfw.GetWindowMonitor(_active.handle) != nil
+}
+
+@(private = "file")
+_set_fullscreen :: proc(fullscreen: bool) {
+    if _active == nil || _active.handle == nil || fullscreen == _is_fullscreen() do return
+    handle := _active.handle
+    if !fullscreen {
+        r := _active.windowed
+        glfw.SetWindowMonitor(handle, nil, r[0], r[1], r[2], r[3], glfw.DONT_CARE)
+        return
+    }
+    monitor := _monitor_under(handle)
+    if monitor == nil do return
+    mode := glfw.GetVideoMode(monitor)
+    if mode == nil do return
+    x, y := glfw.GetWindowPos(handle)
+    w, h := glfw.GetWindowSize(handle)
+    _active.windowed = {x, y, w, h}
+    glfw.SetWindowAttrib(handle, glfw.AUTO_ICONIFY, 0)
+    glfw.SetWindowMonitor(handle, monitor, 0, 0, mode.width, mode.height, mode.refresh_rate)
+}
+
+@(private = "file")
+_monitor_under :: proc(handle: glfw.WindowHandle) -> glfw.MonitorHandle {
+    x, y := glfw.GetWindowPos(handle)
+    w, h := glfw.GetWindowSize(handle)
+    cx, cy := x + w / 2, y + h / 2
+    for monitor in glfw.GetMonitors() {
+        mx, my := glfw.GetMonitorPos(monitor)
+        mode := glfw.GetVideoMode(monitor)
+        if mode == nil do continue
+        if cx >= mx && cx < mx + mode.width && cy >= my && cy < my + mode.height do return monitor
+    }
+    return glfw.GetPrimaryMonitor()
 }
 
 @(private = "file")
@@ -592,6 +637,8 @@ PLATFORM_GLFW :: Platform_Interface{
     is_maximized        = _is_maximized,
     is_minimized        = _is_minimized,
     toggle_maximize     = _toggle_maximize,
+    set_fullscreen      = _set_fullscreen,
+    is_fullscreen       = _is_fullscreen,
     set_visible         = _set_visible,
     is_visible          = _is_visible,
     set_window_user_ptr = _set_window_user_ptr,

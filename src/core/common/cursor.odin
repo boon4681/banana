@@ -8,4 +8,5 @@ Cursor :: enum {
     Resize_NS,
     Resize_NWSE,
     Resize_NESW,
+    None,
 }

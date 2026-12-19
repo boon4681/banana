@@ -10,6 +10,7 @@ import js "core:sys/wasm/js"
 import "src:core/events"
 import "src:core/input/mouse"
 import "src:core/render"
+import "src:polyfill"
 import webgl "vendor:wasm/WebGL"
 
 WEB_RELEASE :: 0
@@ -27,6 +28,7 @@ Web_State :: struct {
     closed:    bool,
     listening: bool,
     clipboard: string,
+    cursor:    Maybe(Cursor),
 }
 
 // id of the canvas the window draws into
@@ -34,6 +36,10 @@ Web_State :: struct {
 _web_canvas :: proc(w: ^Window) -> string {
     state: ^Web_State = auto_cast(w.platform_state)
     return state.canvas if state != nil else DEFAULT_CANVAS
+}
+
+canvas_id :: proc(w: ^Window) -> string {
+    return _web_canvas(w)
 }
 
 @(private = "file")
@@ -180,7 +186,20 @@ _set_size_limits :: proc(min_w, min_h, max_w, max_h: int) {
 
 @(private = "file")
 _set_cursor :: proc(shape: Cursor) {
-    fmt.println("warning: set_cursor is unsupported on this platform and has no effect")
+    if _active == nil do return
+    if current, ok := _active.cursor.?; ok && current == shape do return
+    _active.cursor = shape
+    names := [Cursor]string{
+        .Arrow       = "default",
+        .Hand        = "pointer",
+        .Text        = "text",
+        .Resize_EW   = "ew-resize",
+        .Resize_NS   = "ns-resize",
+        .Resize_NWSE = "nwse-resize",
+        .Resize_NESW = "nesw-resize",
+        .None        = "none",
+    }
+    polyfill.set_cursor(_active.canvas, names[shape])
 }
 
 @(private = "file")
@@ -202,6 +221,16 @@ _is_minimized :: proc() -> bool {
 @(private = "file")
 _toggle_maximize :: proc() {
     fmt.println("warning: toggle_maximize is unsupported on this platform and has no effect")
+}
+
+@(private = "file")
+_set_fullscreen :: proc(fullscreen: bool) {
+    polyfill.set_fullscreen(fullscreen)
+}
+
+@(private = "file")
+_is_fullscreen :: proc() -> bool {
+    return polyfill.is_fullscreen()
 }
 
 @(private = "file")
@@ -558,6 +587,8 @@ PLATFORM_WEB :: Platform_Interface {
     is_maximized        = _is_maximized,
     is_minimized        = _is_minimized,
     toggle_maximize     = _toggle_maximize,
+    set_fullscreen      = _set_fullscreen,
+    is_fullscreen       = _is_fullscreen,
     set_visible         = _set_visible,
     is_visible          = _is_visible,
     set_window_user_ptr = _set_window_user_ptr,

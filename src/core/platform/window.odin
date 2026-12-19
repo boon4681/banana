@@ -13,6 +13,7 @@ import "src:core/events"
 import "src:core/redraw"
 import "src:core/render"
 import "src:core/telemetry"
+import "core:fmt"
 
 IDLE_INTERVAL :: 100 * time.Millisecond
 IDLE_AFTER    :: time.Second
@@ -55,6 +56,7 @@ Window :: struct {
     frame_interval: time.Duration,
     tick_at:        time.Tick,
     input_at:       time.Tick,
+    text_revision:  u64,
 }
 
 @(private, thread_local)
@@ -62,6 +64,7 @@ _active_window: ^Window
 
 New :: proc(opts: Init_Options = DEFAULT_OPTIONS) -> ^Window {
     w := new(Window)
+    fmt.println(render.RENDERER_NAME)
     w.allocator = context.allocator
     w.width = opts.width
     w.height = opts.height
@@ -407,6 +410,18 @@ toggle_maximize :: proc(w: ^Window) {
     if w == nil do return
     PLATFORM.set_active_state(w.platform_state)
     PLATFORM.toggle_maximize()
+}
+
+set_fullscreen :: proc(w: ^Window, fullscreen: bool) {
+    if w == nil do return
+    PLATFORM.set_active_state(w.platform_state)
+    PLATFORM.set_fullscreen(fullscreen)
+}
+
+is_fullscreen :: proc(w: ^Window) -> bool {
+    if w == nil do return false
+    PLATFORM.set_active_state(w.platform_state)
+    return PLATFORM.is_fullscreen()
 }
 
 hide :: proc(w: ^Window) {
