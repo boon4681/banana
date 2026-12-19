@@ -46,14 +46,28 @@ radii_min :: proc(r: Radii) -> f32 {
 rounded_rect_contains :: proc(r: Rect, radii: Radii, x, y: f32) -> bool {
     if x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h do return false
     if radii == 0 do return true
-    left, top := x < r.x + r.w * 0.5, y < r.y + r.h * 0.5
-    radius := radii[0] if left && top else radii[1] if top else radii[3] if left else radii[2]
-    if radius.x <= 0 || radius.y <= 0 do return true
-    cx := r.x + radius.x if left else r.x + r.w - radius.x
-    cy := r.y + radius.y if top else r.y + r.h - radius.y
-    dx := (cx - x if left else x - cx) / radius.x
-    dy := (cy - y if top else y - cy) / radius.y
-    return dx <= 0 || dy <= 0 || dx * dx + dy * dy <= 1
+    fit := radii_fit(radii, r.w, r.h)
+    if fit[0].x > 0 && fit[0].y > 0 && x < r.x + fit[0].x && y < r.y + fit[0].y {
+        dx := (r.x + fit[0].x - x) / fit[0].x
+        dy := (r.y + fit[0].y - y) / fit[0].y
+        if dx * dx + dy * dy > 1 do return false
+    }
+    if fit[1].x > 0 && fit[1].y > 0 && x > r.x + r.w - fit[1].x && y < r.y + fit[1].y {
+        dx := (x - (r.x + r.w - fit[1].x)) / fit[1].x
+        dy := (r.y + fit[1].y - y) / fit[1].y
+        if dx * dx + dy * dy > 1 do return false
+    }
+    if fit[2].x > 0 && fit[2].y > 0 && x > r.x + r.w - fit[2].x && y > r.y + r.h - fit[2].y {
+        dx := (x - (r.x + r.w - fit[2].x)) / fit[2].x
+        dy := (y - (r.y + r.h - fit[2].y)) / fit[2].y
+        if dx * dx + dy * dy > 1 do return false
+    }
+    if fit[3].x > 0 && fit[3].y > 0 && x < r.x + fit[3].x && y > r.y + r.h - fit[3].y {
+        dx := (r.x + fit[3].x - x) / fit[3].x
+        dy := (y - (r.y + r.h - fit[3].y)) / fit[3].y
+        if dx * dx + dy * dy > 1 do return false
+    }
+    return true
 }
 
 radii_inset :: proc(r: Radii, d: f32) -> Radii {
