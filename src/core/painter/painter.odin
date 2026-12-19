@@ -54,11 +54,15 @@ begin_frame :: proc(p: Painter, color: common.Color) {
     _paint_start = common.profile_begin(.Paint)
     redraw.begin_paint()
     redraw.hash(color)
+    clear_start := common.profile_begin(.Paint_Clear)
     PAINTER.begin_frame(p, color)
+    common.profile_end(.Paint_Clear, clear_start)
 }
 
 end_frame :: proc(p: Painter) {
+    present_start := common.profile_begin(.Present)
     PAINTER.end_frame(p)
+    common.profile_end(.Present, present_start)
     redraw.end_paint()
     common.profile_end(.Paint, _paint_start)
     telemetry.frame_painted()
@@ -116,8 +120,18 @@ border_sides :: proc(p: Painter, r: common.Rect, colors: [4]common.Color, widths
     for &list in indices do list = make([dynamic]u32, context.temp_allocator)
     for k in 0 ..< count {
         corner, step := k / per, k % per
-        // A corner's arc is split between the side it leaves and the side it enters.
-        side := corner if step == segs || 2 * step + 1 > segs else (corner + 3) % 4
+        prev_side := (corner + 3) % 4
+        side: int
+        if step == segs {
+            side = corner
+        } else if w[corner] <= 0 {
+            side = prev_side
+        } else if w[prev_side] <= 0 {
+            side = corner
+        } else {
+            split := w[prev_side] / (w[prev_side] + w[corner])
+            side = corner if (f32(step) + 0.5) / f32(segs) > split else prev_side
+        }
         a, b := u32(k), u32((k + 1) % count)
         append(&indices[side], a, b, b + u32(count), a, b + u32(count), a + u32(count))
     }
@@ -129,6 +143,11 @@ border_sides :: proc(p: Painter, r: common.Rect, colors: [4]common.Color, widths
 image :: proc(p: Painter, image: ^render.Image, dst: common.Rect, tint := common.COLOR_WHITE) {
     redraw.hash(image); redraw.hash(dst); redraw.hash(tint)
     PAINTER.image(p, image, dst, tint)
+}
+
+video :: proc(p: Painter, luma, chroma: ^render.Image, dst: common.Rect, tint: common.Color, color_matrix: u32) {
+    redraw.hash(luma); redraw.hash(chroma); redraw.hash(dst); redraw.hash(tint); redraw.hash(color_matrix)
+    PAINTER.video(p, luma, chroma, dst, tint, color_matrix)
 }
 
 line :: proc(p: Painter, a, b: [2]f32, color: common.Color, width: f32) {
@@ -200,22 +219,30 @@ gradient :: proc(p: Painter, r, origin: common.Rect, radius: common.Radii, g: co
 
 push_layer :: proc(p: Painter, bounds: common.Rect, f: common.EffectFilter) {
     redraw.hash(bounds); _hash_filter(f)
+    start := common.profile_begin(.Layer_Push)
     PAINTER.push_layer(p, bounds, f)
+    common.profile_end(.Layer_Push, start)
 }
 
 pop_layer :: proc(p: Painter) {
     redraw.hash(u8(1))
+    start := common.profile_begin(.Layer_Pop)
     PAINTER.pop_layer(p)
+    common.profile_end(.Layer_Pop, start)
 }
 
 push_clip :: proc(p: Painter, r: common.Rect, mode: ClipMode, radius: common.Radii = 0) {
     redraw.hash(r); redraw.hash(u8(mode)); redraw.hash(radius)
+    start := common.profile_begin(.Clip)
     PAINTER.push_clip(p, r, mode, radius)
+    common.profile_end(.Clip, start)
 }
 
 pop_clip :: proc(p: Painter) {
     redraw.hash(u8(2))
+    start := common.profile_begin(.Clip)
     PAINTER.pop_clip(p)
+    common.profile_end(.Clip, start)
 }
 
 push_transform :: proc(p: Painter, t: common.Transform, at: [2]f32) {

@@ -69,6 +69,7 @@ Painter_Interface :: struct #all_or_none {
     shadow:        proc(p: Painter, r: common.Rect, radius: common.Radii, s: common.EffectShadow, alpha: f32 = 1),
     gradient:      proc(p: Painter, r, origin: common.Rect, radius: common.Radii, g: common.Gradient, alpha: f32 = 1),
     image:         proc(p: Painter, image: ^render.Image, dst: common.Rect, tint := common.Color{255, 255, 255, 255}),
+    video:         proc(p: Painter, luma, chroma: ^render.Image, dst: common.Rect, tint: common.Color, color_matrix: u32),
     line:          proc(p: Painter, a, b: [2]f32, color: common.Color, width: f32),
     triangles:     proc(p: Painter, points: [][2]f32, indices: []u32, color: common.Color),  // Draws an indexed, solid-color triangle mesh. This is the low-level path used by vector assets such as SVG; positions are in layout coordinates.
     mesh_cached:   proc(p: Painter, cache: ^Mesh_Cache, source_version: u64, vertices: []render.Vertex, indices: []u32),

@@ -52,6 +52,11 @@ _image :: proc(p: Painter, image: ^render.Image, dst: common.Rect, tint := commo
 }
 
 @(private="file")
+_video :: proc(p: Painter, luma, chroma: ^render.Image, dst: common.Rect, tint: common.Color, color_matrix: u32) {
+    panic("nil painter")
+}
+
+@(private="file")
 _line :: proc(p: Painter, a, b: [2]f32, color: common.Color, width: f32) {
     panic("nil painter")
 }
@@ -145,6 +150,7 @@ PAINTER_NIL :: Painter_Interface {
     shadow         = _shadow,
     gradient       = _gradient,
     image          = _image,
+    video          = _video,
     line           = _line,
     triangles      = _triangles,
     mesh_cached    = _mesh_cached,

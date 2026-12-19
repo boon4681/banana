@@ -9,15 +9,21 @@ import "core:math/linalg"
 
 @(private="file")
 Clip_Entry :: struct {
-    kind:         enum { Scissor, Stencil },
+    kind:         enum { Scissor, Edge_Scissor, Stencil },
     prev_scissor: Maybe(common.Rect),
+    bounds:       common.Rect,
 }
 
 @(private="file")
 Vector_State :: struct {
     verts:                               [dynamic]render.Vertex,
     indices:                             [dynamic]u32,
+    robin_verts:                         [dynamic]render.Glyph_Vertex,
+    robin_indices:                       [dynamic]u32,
+    robin_data:                          [][2]f32,
+    robin_data_version:                  u64,
     texture:                             render.Texture,
+    aux_texture:                         render.Texture,
     scissor:                             Maybe(common.Rect),
     clips:                               [dynamic]Clip_Entry,
     clip_edges:                          [dynamic]render.Clip_Edge,
@@ -82,6 +88,8 @@ _init :: proc(p: Painter, allocator: runtime.Allocator) {
     v^ = {}
     v.verts = make([dynamic]render.Vertex, allocator)
     v.indices = make([dynamic]u32, allocator)
+    v.robin_verts = make([dynamic]render.Glyph_Vertex, allocator)
+    v.robin_indices = make([dynamic]u32, allocator)
     v.clips = make([dynamic]Clip_Entry, allocator)
     v.transforms = make([dynamic]common.Mat3x3, allocator)
     append(&v.transforms, common.Mat3X3_IDENTITY)
@@ -100,6 +108,8 @@ _shutdown :: proc(p: Painter) {
     delete(v.layers)
     delete(v.verts)
     delete(v.indices)
+    delete(v.robin_verts)
+    delete(v.robin_indices)
     delete(v.clips)
     delete(v.clip_edges)
     delete(v.transforms)
@@ -117,6 +127,10 @@ _begin_frame :: proc(p: Painter, color: common.Color) {
     render.RENDERER.stencil_clear()
     clear(&v.verts)
     clear(&v.indices)
+    clear(&v.robin_verts)
+    clear(&v.robin_indices)
+    v.robin_data = nil
+    v.robin_data_version = 0
     clear(&v.clips)
     clear(&v.clip_edges)
     clear(&v.layers)
@@ -141,6 +155,7 @@ _end_frame :: proc(p: Painter) {
         render.RENDERER.destroy_texture(slot.texture)
         unordered_remove(&v.layer_slots, i)
     }
+    common.profile_count(.Layer_Slots_Live, len(v.layer_slots))
     render.RENDERER.present()
 }
 
@@ -148,12 +163,25 @@ _end_frame :: proc(p: Painter) {
 _layer_slot :: proc(v: ^Vector_State, w, h: int) -> int {
     grid_w := (w + LAYER_GRID - 1) / LAYER_GRID * LAYER_GRID
     grid_h := (h + LAYER_GRID - 1) / LAYER_GRID * LAYER_GRID
+    best := -1
+    best_area := max(int)
     for &slot, i in v.layer_slots {
-        if slot.busy || slot.w != grid_w || slot.h != grid_h do continue
-        slot.busy = true
-        return i
+        if slot.busy || slot.w < grid_w || slot.h < grid_h do continue
+        if slot.w > grid_w * 2 || slot.h > grid_h * 2 do continue
+        area := slot.w * slot.h
+        if area < best_area {
+            best_area = area
+            best = i
+            if slot.w == grid_w && slot.h == grid_h do break
+        }
     }
+    if best >= 0 {
+        v.layer_slots[best].busy = true
+        return best
+    }
+    alloc_start := common.profile_begin(.Layer_Alloc)
     texture, target := render.RENDERER.create_render_texture(grid_w, grid_h)
+    common.profile_end(.Layer_Alloc, alloc_start)
     append(&v.layer_slots, Layer_Slot{texture = texture, target = target, w = grid_w, h = grid_h, busy = true})
     return len(v.layer_slots) - 1
 }
@@ -203,9 +231,13 @@ _push_layer :: proc(p: Painter, bounds: common.Rect, f: common.EffectFilter) {
     margin := reach * device_scale
     visible = {visible.x - margin, visible.y - margin, visible.w + 2 * margin, visible.h + 2 * margin}
     rect := _intersect({lo.x, lo.y, hi.x - lo.x, hi.y - lo.y}, visible)
-    rect = {math.floor(rect.x), math.floor(rect.y), math.ceil(rect.x + rect.w) - math.floor(rect.x), math.ceil(rect.y + rect.h) - math.floor(rect.y)}
-    rect.w = min(rect.w, LAYER_MAX)
-    rect.h = min(rect.h, LAYER_MAX)
+    if rect.w <= 0 || rect.h <= 0 {
+        rect = {}
+    } else {
+        rect = {math.floor(rect.x), math.floor(rect.y), math.ceil(rect.x + rect.w) - math.floor(rect.x), math.ceil(rect.y + rect.h) - math.floor(rect.y)}
+        rect.w = min(rect.w, LAYER_MAX)
+        rect.h = min(rect.h, LAYER_MAX)
+    }
 
     layer := Layer{slot = -1, rect = rect, filter = f, scale = device_scale, target = v.target, scissor = v.scissor, edge_base = v.edge_base}
     shift := common.Mat3x3{1, 0, -rect.x, 0, 1, -rect.y, 0, 0, 1}
@@ -224,15 +256,20 @@ _push_layer :: proc(p: Painter, bounds: common.Rect, f: common.EffectFilter) {
 }
 
 @(private="file")
-_layer_quad :: proc(rect: common.Rect, offset: [2]f32, slot: Layer_Slot) -> [4]render.Vertex {
-    u, t := rect.w / f32(slot.w), rect.h / f32(slot.h)
+_sub_quad :: proc(dst: common.Rect, offset: [2]f32, src_w, src_h: f32, slot: Layer_Slot) -> [4]render.Vertex {
+    u, t := src_w / f32(slot.w), src_h / f32(slot.h)
     white := common.Color{255, 255, 255, 255}
     return {
-        {pos = {rect.x + offset.x, rect.y + offset.y}, uv = {0, 1}, color = white},
-        {pos = {rect.x + rect.w + offset.x, rect.y + offset.y}, uv = {u, 1}, color = white},
-        {pos = {rect.x + rect.w + offset.x, rect.y + rect.h + offset.y}, uv = {u, 1 - t}, color = white},
-        {pos = {rect.x + offset.x, rect.y + rect.h + offset.y}, uv = {0, 1 - t}, color = white},
+        {pos = {dst.x + offset.x, dst.y + offset.y}, uv = {0, 1}, color = white},
+        {pos = {dst.x + dst.w + offset.x, dst.y + offset.y}, uv = {u, 1}, color = white},
+        {pos = {dst.x + dst.w + offset.x, dst.y + dst.h + offset.y}, uv = {u, 1 - t}, color = white},
+        {pos = {dst.x + offset.x, dst.y + dst.h + offset.y}, uv = {0, 1 - t}, color = white},
     }
+}
+
+@(private="file")
+_layer_quad :: proc(rect: common.Rect, offset: [2]f32, slot: Layer_Slot) -> [4]render.Vertex {
+    return _sub_quad(rect, offset, rect.w, rect.h, slot)
 }
 
 // The shader has a fixed tap budget, so a wide blur spaces its taps out instead of adding more.
@@ -247,24 +284,81 @@ _blur_pass :: proc(effect: ^render.Effect, sigma: f32, texel: [2]f32) {
 
 @(private="file")
 _composite :: proc(v: ^Vector_State, layer: Layer, effect: render.Effect, sigma: f32, offset: [2]f32) {
-    source := v.layer_slots[layer.slot]
+    source_index := layer.slot
+    source := v.layer_slots[source_index]
+    src_w, src_h := layer.rect.w, layer.rect.h
+    cur_sigma := sigma
     pass := effect
-    if sigma > 0.05 {
-        scratch_index := _layer_slot(v, int(layer.rect.w), int(layer.rect.h))
+    temp_slots: [6]int
+    temp_count := 0
+    defer {
+        for i in 0 ..< temp_count {
+            idx := temp_slots[i]
+            v.layer_slots[idx].busy = false
+            v.layer_slots[idx].idle = 0
+        }
+    }
+
+    if cur_sigma > 0.05 {
+        render.set_clip_edges(nil)
+        // Downsample large blurs iteratively (2x per step, up to 16x) like Skia's Gaussian blur:
+        // frequencies above Nyquist/2 are already negligible when sigma > 3.
+        downsampled := false
+        for step := 0; step < 4 && cur_sigma > 4.0 && src_w >= 8 && src_h >= 8; step += 1 {
+            nw := max(math.ceil(src_w * 0.5), 1)
+            nh := max(math.ceil(src_h * 0.5), 1)
+            next_index := _layer_slot(v, int(nw), int(nh))
+            temp_slots[temp_count] = next_index
+            temp_count += 1
+            next := v.layer_slots[next_index]
+            token := render.RENDERER.layer_begin(next.target)
+            common.profile_count(.Draw_Calls)
+            render.RENDERER.draw_effect(next.target, source.texture, _sub_quad({0, 0, nw, nh}, 0, src_w, src_h, source), render.EFFECT_COPY, nil, .Opaque)
+            render.RENDERER.layer_end(v.target, token)
+            // Release any previous intermediate downsample slot immediately so it can be reused.
+            if downsampled {
+                v.layer_slots[source_index].busy = false
+                v.layer_slots[source_index].idle = 0
+            }
+            source_index = next_index
+            source = next
+            src_w, src_h = nw, nh
+            cur_sigma *= 0.5
+            downsampled = true
+        }
+
+        scratch_index := _layer_slot(v, int(src_w), int(src_h))
+        temp_slots[temp_count] = scratch_index
+        temp_count += 1
         scratch := v.layer_slots[scratch_index]
         across := render.EFFECT_COPY
-        _blur_pass(&across, sigma, {1 / f32(source.w), 0})
-        render.set_clip_edges(nil)
+        _blur_pass(&across, cur_sigma, {1 / f32(source.w), 0})
         token := render.RENDERER.layer_begin(scratch.target)
-        render.RENDERER.draw_effect(scratch.target, source.texture, _layer_quad({0, 0, layer.rect.w, layer.rect.h}, 0, source), across, nil, .Opaque)
+        common.profile_count(.Draw_Calls)
+        render.RENDERER.draw_effect(scratch.target, source.texture, _sub_quad({0, 0, src_w, src_h}, 0, src_w, src_h, source), across, nil, .Opaque)
         render.RENDERER.layer_end(v.target, token)
+
+        if downsampled {
+            // Run the vertical pass at the downsampled resolution too, then bilinearly upsample in the final composite.
+            vert_index := _layer_slot(v, int(src_w), int(src_h))
+            temp_slots[temp_count] = vert_index
+            temp_count += 1
+            vert := v.layer_slots[vert_index]
+            down := render.EFFECT_COPY
+            _blur_pass(&down, cur_sigma, {0, 1 / f32(scratch.h)})
+            vtoken := render.RENDERER.layer_begin(vert.target)
+            common.profile_count(.Draw_Calls)
+            render.RENDERER.draw_effect(vert.target, scratch.texture, _sub_quad({0, 0, src_w, src_h}, 0, src_w, src_h, scratch), down, nil, .Opaque)
+            render.RENDERER.layer_end(v.target, vtoken)
+            source = vert
+        } else {
+            _blur_pass(&pass, cur_sigma, {0, 1 / f32(scratch.h)})
+            source = scratch
+        }
         _sync_clip_edges(v)
-        _blur_pass(&pass, sigma, {0, 1 / f32(scratch.h)})
-        source = scratch
-        v.layer_slots[scratch_index].busy = false
-        defer v.layer_slots[scratch_index].idle = 0
     }
-    render.RENDERER.draw_effect(v.target, source.texture, _layer_quad(layer.rect, offset, source), pass, v.scissor, .Premultiplied)
+    common.profile_count(.Draw_Calls)
+    render.RENDERER.draw_effect(v.target, source.texture, _sub_quad(layer.rect, offset, src_w, src_h, source), pass, v.scissor, .Premultiplied)
 }
 
 @(private="file")
@@ -296,8 +390,9 @@ _pop_layer :: proc(p: Painter) {
     when ODIN_OS == .JS do v.texture = render.INVALID_TEXTURE
 }
 
-@(private="file")
+@(private="file", optimization_mode="favor_size")
 _rect :: proc(p: Painter, r: common.Rect, color: common.Color, radius: common.Radii = 0) {
+    if color.a == 0 || r.w <= 0 || r.h <= 0 do return
     v := _vs(p)
     when ODIN_OS == .JS do _set_texture(v, render.INVALID_TEXTURE)
     rad := common.radii_fit(radius, r.w, r.h)
@@ -336,13 +431,13 @@ _rect :: proc(p: Painter, r: common.Rect, color: common.Color, radius: common.Ra
     }
 }
 
-@(private="file")
-_axis_aligned :: proc(v: ^Vector_State) -> bool {
+@(private="file", optimization_mode="favor_size")
+_axis_aligned :: #force_inline proc(v: ^Vector_State) -> bool {
     m := _top(v)
     return m[1, 0] == 0 && m[0, 1] == 0
 }
 
-@(private="file")
+@(private="file", optimization_mode="favor_size")
 _edge_quad :: proc(v: ^Vector_State, origin, ex, ey: [2]f32, color: common.Color, mode: render.Vertex_Mode) {
     lx, ly := linalg.length(ex), linalg.length(ey)
     if lx == 0 || ly == 0 do return
@@ -374,7 +469,7 @@ _corners :: proc(r: common.Rect) -> [4][2][2]f32 {
     }
 }
 
-@(private="file")
+@(private="file", optimization_mode="favor_size")
 _round_rect :: proc(v: ^Vector_State, r: common.Rect, radii: common.Radii, middle: [2]f32, h: f32, color: common.Color, mode: render.Vertex_Mode = .Round) {
     for corner, i in _corners(r) {
         at, inward := corner[0], corner[1]
@@ -398,7 +493,7 @@ _round_rect :: proc(v: ^Vector_State, r: common.Rect, radii: common.Radii, middl
 }
 
 // Circular corners only: the ring's inner edge is one radius in the shader.
-@(private="file")
+@(private="file", optimization_mode="favor_size")
 _round_border :: proc(v: ^Vector_State, r: common.Rect, corners: common.Radii, w, h: f32, color: common.Color) {
     radii := [4]f32{corners[0].x, corners[1].x, corners[2].x, corners[3].x}
     split_x := [4]f32{
@@ -445,9 +540,39 @@ _round_border :: proc(v: ^Vector_State, r: common.Rect, corners: common.Radii, w
 @(private="file")
 _shadow :: proc(p: Painter, r: common.Rect, radius: common.Radii, s: common.EffectShadow, alpha: f32 = 1) {
     color := common.color_from_floats(s.color, alpha)
-    if color.a == 0 || s.inset do return
+    if color.a == 0 do return
     v := _vs(p)
     when ODIN_OS == .JS do _set_texture(v, render.INVALID_TEXTURE)
+
+    if s.inset {
+        if r.w <= 0 || r.h <= 0 do return
+        fit := common.radii_fit(radius, r.w, r.h)
+        hole := common.Rect{r.x + s.x + s.spread, r.y + s.y + s.spread, r.w - 2 * s.spread, r.h - 2 * s.spread}
+        if hole.w <= 0 || hole.h <= 0 {
+            _rect(p, r, color, fit)
+            return
+        }
+        top := max(hole.y - r.y, 0)
+        bottom := max((r.y + r.h) - (hole.y + hole.h), 0)
+        left := max(hole.x - r.x, 0)
+        right := max((r.x + r.w) - (hole.x + hole.w), 0)
+        if s.blur <= 0.01 {
+            border_sides(p, r, {color, color, color, color}, {top, right, bottom, left}, fit)
+            return
+        }
+        steps :: 4
+        step_alpha := f32(color.a) / f32(steps)
+        for i in 0 ..< steps {
+            t := f32(i) / f32(steps)
+            grow := t * s.blur
+            c := color
+            c.a = u8(clamp(step_alpha * (1 - t * 0.5) + 0.5, 0, 255))
+            if c.a == 0 do continue
+            border_sides(p, r, {c, c, c, c}, {top + grow, right + grow, bottom + grow, left + grow}, fit)
+        }
+        return
+    }
+
     shape := common.Rect{r.x + s.x - s.spread, r.y + s.y - s.spread, r.w + 2 * s.spread, r.h + 2 * s.spread}
     if shape.w <= 0 || shape.h <= 0 do return
     corners := common.radii_grow(common.radii_fit(radius, r.w, r.h), s.spread)
@@ -466,10 +591,25 @@ _shadow :: proc(p: Painter, r: common.Rect, radius: common.Radii, s: common.Effe
     outer := common.Rect{shape.x - half, shape.y - half, shape.w + s.blur, shape.h + s.blur}
     for &corner in corners do corner = max((corner.x + corner.y) * 0.5, half) + half
     corners = common.radii_fit(corners, outer.w, outer.h)
+    // Ensure middle stays inside non-overlapping corner bounds to prevent folded triangles
+    left_r := max(corners[0].x, corners[3].x)
+    right_r := max(corners[1].x, corners[2].x)
+    top_r := max(corners[0].y, corners[1].y)
+    bottom_r := max(corners[2].y, corners[3].y)
+    if left_r + right_r > outer.w && left_r + right_r > 0 {
+        k := outer.w / (left_r + right_r)
+        for &c in corners do c.x *= k
+        left_r *= k; right_r *= k
+    }
+    if top_r + bottom_r > outer.h && top_r + bottom_r > 0 {
+        k := outer.h / (top_r + bottom_r)
+        for &c in corners do c.y *= k
+        top_r *= k; bottom_r *= k
+    }
     smallest := common.radii_min(corners)
     inner := clamp((smallest - s.blur) / smallest, 0, 1) if smallest > 0 else 0
     mode := render.Vertex_Mode(u32(render.Vertex_Mode.Shadow) | u32(inner * 65535) << 16)
-    middle := [2]f32{outer.x + outer.w * 0.5, outer.y + outer.h * 0.5}
+    middle := [2]f32{outer.x + (left_r + outer.w - right_r) * 0.5, outer.y + (top_r + outer.h - bottom_r) * 0.5}
     _round_rect(v, outer, corners, middle, 0, color, mode)
 }
 
@@ -603,7 +743,7 @@ _inset :: proc(r: common.Rect, d: f32) -> common.Rect {
     return {r.x + d, r.y + d, max(r.w - 2 * d, 0), max(r.h - 2 * d, 0)}
 }
 
-@(private="file")
+@(private="file", optimization_mode="favor_size")
 _border :: proc(p: Painter, r: common.Rect, color: common.Color, width: f32, radius: common.Radii = 0) {
     if width <= 0 do return
     v := _vs(p)
@@ -660,7 +800,7 @@ _border :: proc(p: Painter, r: common.Rect, color: common.Color, width: f32, rad
     }
 }
 
-@(private="file")
+@(private="file", optimization_mode="favor_size")
 _image :: proc(p: Painter, image: ^render.Image, r: common.Rect, tint := common.COLOR_WHITE) {
     if image == nil do return
     texture := render.RENDERER.upload_image(image)
@@ -680,6 +820,27 @@ _image :: proc(p: Painter, image: ^render.Image, r: common.Rect, tint := common.
 }
 
 @(private="file")
+_video :: proc(p: Painter, luma, chroma: ^render.Image, r: common.Rect, tint: common.Color, color_matrix: u32) {
+    if luma == nil || chroma == nil do return
+    luma_texture := render.RENDERER.upload_image(luma)
+    chroma_texture := render.RENDERER.upload_image(chroma)
+    if luma_texture == render.INVALID_TEXTURE || chroma_texture == render.INVALID_TEXTURE do return
+    v := _vs(p)
+    if v.aux_texture != chroma_texture {
+        if len(v.indices) > 0 do _flush(v)
+        v.aux_texture = chroma_texture
+    }
+    _set_texture(v, luma_texture)
+    mode := render.Vertex_Mode(u32(render.Vertex_Mode.NV12) | color_matrix << 16)
+    base := u32(len(v.verts))
+    _vert(v, {r.x, r.y}, {0, 0}, tint, mode)
+    _vert(v, {r.x + r.w, r.y}, {1, 0}, tint, mode)
+    _vert(v, {r.x + r.w, r.y + r.h}, {1, 1}, tint, mode)
+    _vert(v, {r.x, r.y + r.h}, {0, 1}, tint, mode)
+    append(&v.indices, base, base + 1, base + 2, base, base + 2, base + 3)
+}
+
+@(private="file", optimization_mode="favor_size")
 _line :: proc(p: Painter, a, b: [2]f32, color: common.Color, width: f32) {
     d := b - a
     length := linalg.length(d)
@@ -717,6 +878,7 @@ _mesh_cached :: proc(p: Painter,cache: ^Mesh_Cache,source_version: u64,vertices:
         cache.source_version = source_version;cache.valid = true;geometry_version += 1
     }
     submit_start := common.profile_begin(.Submit)
+    common.profile_count(.Draw_Calls)
     render.RENDERER.draw_mesh(v.target,&cache.mesh, vertices, indices, geometry_version, m, render.INVALID_TEXTURE, v.scissor, .Alpha)
     common.profile_end(.Submit, submit_start)
 }
@@ -728,6 +890,7 @@ _glyphs :: proc(p: Painter, curves: [][2]f32, version: u64, quads: []Glyph_Quad,
     _flush(v)
     verts, indices := _glyph_geometry(quads, color)
     submit_start := common.profile_begin(.Submit)
+    common.profile_count(.Draw_Calls)
     render.RENDERER.draw_glyphs(v.target,verts, indices, curves, version, _top(v), v.scissor)
     common.profile_end(.Submit, submit_start)
 }
@@ -780,14 +943,47 @@ _glyphs_cached :: proc(p: Painter, cache: ^Glyph_Cache, source_version: u64, cur
         geometry_version += 1
     }
     submit_start := common.profile_begin(.Submit)
+    common.profile_count(.Draw_Calls)
     render.RENDERER.draw_glyph_mesh(v.target,&cache.mesh, vertices, indices, geometry_version, m, curves, version, v.scissor)
     common.profile_end(.Submit, submit_start)
 }
 
 @(private="file")
+ROBIN_BATCH_MAX_QUADS :: 64
+
+@(private="file", optimization_mode="favor_size")
 _robin_cached :: proc(p: Painter, cache: ^Glyph_Cache, source_version: u64, data: [][2]f32, version: u64, quads: []Glyph_Quad, color: common.Color) {
     if cache == nil || len(quads) == 0 || len(data) == 0 do return
     v := _vs(p)
+    if len(quads) <= ROBIN_BATCH_MAX_QUADS {
+        // Update v.robin_data before any flush: appending new glyphs may have reallocated
+        // the backing slice, so an older v.robin_data pointer could be dangling. The buffer
+        // is append-only, so the latest slice is a valid superset for queued robin_verts.
+        v.robin_data = data
+        v.robin_data_version = version
+        if len(v.indices) > 0 do _flush(v)
+
+        m := _top(v)
+        reserve(&v.robin_verts, len(v.robin_verts) + len(quads) * 4)
+        reserve(&v.robin_indices, len(v.robin_indices) + len(quads) * 6)
+        for q in quads {
+            base := u32(len(v.robin_verts))
+            x0, y0 := q.rect.x, q.rect.y
+            x1, y1 := x0 + q.rect.w, y0 + q.rect.h
+            append(&v.robin_verts,
+                render.Glyph_Vertex{pos = swizzle(m * [3]f32{x0, y0, 1}, 0, 1), uv = q.uv0, color = color, curve_base = q.curve_base, curve_count = q.curve_count},
+                render.Glyph_Vertex{pos = swizzle(m * [3]f32{x1, y0, 1}, 0, 1), uv = {q.uv1.x, q.uv0.y}, color = color, curve_base = q.curve_base, curve_count = q.curve_count},
+                render.Glyph_Vertex{pos = swizzle(m * [3]f32{x1, y1, 1}, 0, 1), uv = q.uv1, color = color, curve_base = q.curve_base, curve_count = q.curve_count},
+                render.Glyph_Vertex{pos = swizzle(m * [3]f32{x0, y1, 1}, 0, 1), uv = {q.uv0.x, q.uv1.y}, color = color, curve_base = q.curve_base, curve_count = q.curve_count},
+            )
+            append(&v.robin_indices, base, base + 1, base + 2, base, base + 2, base + 3)
+        }
+        return
+    }
+    if len(v.robin_indices) > 0 {
+        v.robin_data = data
+        v.robin_data_version = version
+    }
     _flush(v)
     m := _top(v)
     rebuild := !cache.valid || cache.source_version != source_version || cache.color != color
@@ -802,7 +998,8 @@ _robin_cached :: proc(p: Painter, cache: ^Glyph_Cache, source_version: u64, data
         geometry_version += 1
     }
     submit_start := common.profile_begin(.Submit)
-    render.RENDERER.draw_robin_mesh(v.target,&cache.mesh, vertices, indices, geometry_version, m, data, version, v.scissor)
+    common.profile_count(.Draw_Calls)
+    render.RENDERER.draw_robin_mesh(v.target, &cache.mesh, vertices, indices, geometry_version, m, data, version, v.scissor)
     common.profile_end(.Submit, submit_start)
 }
 
@@ -855,6 +1052,11 @@ _msdf_cached :: proc(p: Painter, cache: ^Glyph_Cache, source_version: u64, atlas
             if render.RENDERER.update_texture(v.msdf_atlas, band, {0, f32(lo), f32(atlas.width), f32(hi - lo)}) {
                 v.msdf_atlas_version = atlas.version
             }
+        } else if len(atlas.pixels) > 0 {
+            // another window already cleared the global dirty band; re-upload the full atlas
+            if render.RENDERER.update_texture(v.msdf_atlas, atlas.pixels, {0, 0, f32(atlas.width), f32(atlas.height)}) {
+                v.msdf_atlas_version = atlas.version
+            }
         } else {
             v.msdf_atlas_version = atlas.version
         }
@@ -875,6 +1077,7 @@ _msdf_cached :: proc(p: Painter, cache: ^Glyph_Cache, source_version: u64, atlas
         geometry_version += 1
     }
     submit_start := common.profile_begin(.Submit)
+    common.profile_count(.Draw_Calls)
     render.RENDERER.draw_msdf_mesh(v.target,&cache.mesh, vertices, indices, geometry_version, m, v.msdf_atlas, atlas.pixel_range, v.scissor)
     common.profile_end(.Submit, submit_start)
 }
@@ -882,37 +1085,119 @@ _msdf_cached :: proc(p: Painter, cache: ^Glyph_Cache, source_version: u64, atlas
 @(private="file")
 _push_clip :: proc(p: Painter, r: common.Rect, mode: ClipMode, radius: common.Radii = 0) {
     v := _vs(p)
-    _flush(v)
     m := _top(v)
     rad := common.radii_fit(radius, r.w, r.h)
     // Scissor is axis-aligned only; rotated/skewed transforms fall back to stencil.
-    if mode == .Scissor && rad == 0 && m[1, 0] == 0 && m[0, 1] == 0 {
+    axis_aligned := mode == .Scissor && m[1, 0] == 0 && m[0, 1] == 0
+    if axis_aligned && rad == 0 {
         sr := _xform_rect(v, r)
-        if cur, ok := v.scissor.?; ok do sr = _intersect(cur, sr)
+        if cur, ok := v.scissor.?; ok {
+            sr = _intersect(cur, sr)
+            if cur == sr {
+                append(&v.clips, Clip_Entry{kind = .Scissor, prev_scissor = v.scissor})
+                return
+            }
+        } else {
+            size := _target_size(v)
+            if sr.x <= 0 && sr.y <= 0 && sr.x + sr.w >= size.x && sr.y + sr.h >= size.y {
+                append(&v.clips, Clip_Entry{kind = .Scissor, prev_scissor = nil})
+                return
+            }
+        }
+        _flush(v)
         append(&v.clips, Clip_Entry{kind = .Scissor, prev_scissor = v.scissor})
         v.scissor = sr
+    } else if axis_aligned && len(v.clip_edges) - v.edge_base < render.MAX_CLIP_EDGES {
+        _flush(v)
+        // Hardware scissor + fragment shader clip_coverage() handles depths 1..4 with zero stencil draws.
+        sr := _xform_rect(v, r)
+        if cur, ok := v.scissor.?; ok do sr = _intersect(cur, sr)
+        scale := _pixel_scale(p)
+        inverse, _ := common.affine_inverse(m)
+        to_local := common.Mat3x3{scale.x, 0, -r.x * scale.x, 0, scale.y, -r.y * scale.y, 0, 0, 1} * inverse
+        scaled_rad := rad
+        for &corner in scaled_rad do corner *= scale
+        append(&v.clip_edges, render.Clip_Edge{to_local, {r.w * scale.x, r.h * scale.y}, scaled_rad})
+        _sync_clip_edges(v)
+        append(&v.clips, Clip_Entry{kind = .Edge_Scissor, prev_scissor = v.scissor})
+        v.scissor = sr
     } else {
+        _flush(v)
         render.RENDERER.stencil_push_clip()
         scale := _pixel_scale(p)
         hx := 0.5 / scale.x if scale.x > 0 else 0
         hy := 0.5 / scale.y if scale.y > 0 else 0
-        verts := [4]render.Vertex{
-            {pos = _pt(v, {r.x - hx, r.y - hy})},
-            {pos = _pt(v, {r.x + r.w + hx, r.y - hy})},
-            {pos = _pt(v, {r.x + r.w + hx, r.y + r.h + hy})},
-            {pos = _pt(v, {r.x - hx, r.y + r.h + hy})},
-        }
         inverse, _ := common.affine_inverse(m)
         to_local := common.Mat3x3{scale.x, 0, -r.x * scale.x, 0, scale.y, -r.y * scale.y, 0, 0, 1} * inverse
-        for &corner in rad do corner *= scale
-        append(&v.clip_edges, render.Clip_Edge{to_local, {r.w * scale.x, r.h * scale.y}, rad})
-        indices := [6]u32{0, 1, 2, 0, 2, 3}
+        scaled_rad := rad
+        for &corner in scaled_rad do corner *= scale
+        append(&v.clip_edges, render.Clip_Edge{to_local, {r.w * scale.x, r.h * scale.y}, scaled_rad})
         submit_start := common.profile_begin(.Submit)
-        render.RENDERER.draw(v.target,verts[:], indices[:], render.INVALID_TEXTURE, nil, .Opaque)
+        if rad == 0 {
+            verts := [4]render.Vertex{
+                {pos = _pt(v, {r.x - hx, r.y - hy})},
+                {pos = _pt(v, {r.x + r.w + hx, r.y - hy})},
+                {pos = _pt(v, {r.x + r.w + hx, r.y + r.h + hy})},
+                {pos = _pt(v, {r.x - hx, r.y + r.h + hy})},
+            }
+            indices := [6]u32{0, 1, 2, 0, 2, 3}
+            common.profile_count(.Draw_Calls)
+            render.RENDERER.draw(v.target, verts[:], indices[:], render.INVALID_TEXTURE, nil, .Opaque)
+        } else {
+            // Emit rounded polygon into stencil so clips past MAX_CLIP_EDGES still preserve rounded corners.
+            CLIP_SEGS :: 8
+            outer := common.Rect{r.x - hx, r.y - hy, r.w + 2 * hx, r.h + 2 * hy}
+            outer_rad := common.radii_fit(common.Radii{
+                {rad[0].x + hx if rad[0].x > 0 else 0, rad[0].y + hy if rad[0].y > 0 else 0},
+                {rad[1].x + hx if rad[1].x > 0 else 0, rad[1].y + hy if rad[1].y > 0 else 0},
+                {rad[2].x + hx if rad[2].x > 0 else 0, rad[2].y + hy if rad[2].y > 0 else 0},
+                {rad[3].x + hx if rad[3].x > 0 else 0, rad[3].y + hy if rad[3].y > 0 else 0},
+            }, outer.w, outer.h)
+            verts := make([dynamic]render.Vertex, 0, 1 + 4 * (CLIP_SEGS + 1), context.temp_allocator)
+            append(&verts, render.Vertex{pos = _pt(v, {outer.x + outer.w * 0.5, outer.y + outer.h * 0.5})})
+            centers := [4][2]f32{
+                {outer.x + outer_rad[0].x, outer.y + outer_rad[0].y},
+                {outer.x + outer.w - outer_rad[1].x, outer.y + outer_rad[1].y},
+                {outer.x + outer.w - outer_rad[2].x, outer.y + outer.h - outer_rad[2].y},
+                {outer.x + outer_rad[3].x, outer.y + outer.h - outer_rad[3].y},
+            }
+            starts := [4]f32{math.PI, 1.5 * math.PI, 0, 0.5 * math.PI}
+            for c in 0 ..< 4 {
+                cr := outer_rad[c]
+                if cr.x <= 0 || cr.y <= 0 {
+                    append(&verts, render.Vertex{pos = _pt(v, centers[c])})
+                } else {
+                    for s in 0 ..= CLIP_SEGS {
+                        ang := starts[c] + f32(s) / f32(CLIP_SEGS) * (0.5 * math.PI)
+                        pt := [2]f32{centers[c].x + math.cos(ang) * cr.x, centers[c].y + math.sin(ang) * cr.y}
+                        append(&verts, render.Vertex{pos = _pt(v, pt)})
+                    }
+                }
+            }
+            ring := len(verts) - 1
+            indices := make([dynamic]u32, 0, ring * 3, context.temp_allocator)
+            for i in 0 ..< ring {
+                append(&indices, 0, u32(1 + i), u32(1 + (i + 1) % ring))
+            }
+            common.profile_count(.Draw_Calls)
+            render.RENDERER.draw(v.target, verts[:], indices[:], render.INVALID_TEXTURE, nil, .Opaque)
+        }
+        bounds_corners := [4][2]f32{
+            _pt(v, {r.x - hx, r.y - hy}),
+            _pt(v, {r.x + r.w + hx, r.y - hy}),
+            _pt(v, {r.x + r.w + hx, r.y + r.h + hy}),
+            _pt(v, {r.x - hx, r.y + r.h + hy}),
+        }
+        blo, bhi := bounds_corners[0], bounds_corners[0]
+        for bc in bounds_corners {
+            blo = linalg.min(blo, bc)
+            bhi = linalg.max(bhi, bc)
+        }
+        clip_bounds := common.Rect{math.floor(blo.x) - 1, math.floor(blo.y) - 1, math.ceil(bhi.x) - math.floor(blo.x) + 2, math.ceil(bhi.y) - math.floor(blo.y) + 2}
         common.profile_end(.Submit, submit_start)
         render.RENDERER.stencil_use_clip()
         _sync_clip_edges(v)
-        append(&v.clips, Clip_Entry{kind = .Stencil, prev_scissor = v.scissor})
+        append(&v.clips, Clip_Entry{kind = .Stencil, prev_scissor = v.scissor, bounds = clip_bounds})
     }
 }
 
@@ -920,12 +1205,17 @@ _push_clip :: proc(p: Painter, r: common.Rect, mode: ClipMode, radius: common.Ra
 _pop_clip :: proc(p: Painter) {
     v := _vs(p)
     if len(v.clips) == 0 do return
-    _flush(v)
     e := pop(&v.clips)
+    if e.kind == .Scissor && v.scissor == e.prev_scissor do return
+    _flush(v)
     switch e.kind {
     case .Scissor: v.scissor = e.prev_scissor
+    case .Edge_Scissor:
+        v.scissor = e.prev_scissor
+        pop(&v.clip_edges)
+        _sync_clip_edges(v)
     case .Stencil:
-        render.RENDERER.stencil_pop_clip()
+        render.RENDERER.stencil_pop_clip(e.bounds)
         pop(&v.clip_edges)
         _sync_clip_edges(v)
     }
@@ -960,15 +1250,32 @@ _pop_transform :: proc(p: Painter) {
     if len(v.transforms) > 1 do pop(&v.transforms)
 }
 
-@(private="file")
+@(private="file", optimization_mode="favor_size")
+_flush_robin :: proc(v: ^Vector_State) {
+    if len(v.robin_indices) > 0 {
+        submit_start := common.profile_begin(.Submit)
+        common.profile_count(.Draw_Calls)
+        render.RENDERER.draw_robin(v.target, v.robin_verts[:], v.robin_indices[:], common.Mat3X3_IDENTITY, v.robin_data, v.robin_data_version, v.scissor)
+        common.profile_end(.Submit, submit_start)
+    }
+    clear(&v.robin_verts)
+    clear(&v.robin_indices)
+}
+
+@(private="file", optimization_mode="favor_size")
 _flush :: proc(v: ^Vector_State) {
     if len(v.indices) > 0 {
         submit_start := common.profile_begin(.Submit)
+        common.profile_count(.Draw_Calls)
+        if v.aux_texture != render.INVALID_TEXTURE do render.RENDERER.bind_aux_texture(v.aux_texture)
         render.RENDERER.draw(v.target,v.verts[:], v.indices[:], v.texture, v.scissor, .Alpha)
         common.profile_end(.Submit, submit_start)
+        clear(&v.verts)
+        clear(&v.indices)
     }
-    clear(&v.verts)
-    clear(&v.indices)
+    if len(v.robin_indices) > 0 {
+        _flush_robin(v)
+    }
 }
 
 @(private="file")
@@ -983,22 +1290,23 @@ _set_texture :: proc(v: ^Vector_State, t: render.Texture) {
     }
 }
 
-@(private="file")
-_top :: proc(v: ^Vector_State) -> common.Mat3x3 {
+@(private="file", optimization_mode="favor_size")
+_top :: #force_inline proc(v: ^Vector_State) -> common.Mat3x3 {
     return v.transforms[len(v.transforms) - 1]
 }
 
-@(private="file")
-_pt :: proc(v: ^Vector_State, p: [2]f32) -> [2]f32 {
+@(private="file", optimization_mode="favor_size")
+_pt :: #force_inline proc(v: ^Vector_State, p: [2]f32) -> [2]f32 {
     return swizzle(_top(v) * [3]f32{p.x, p.y, 1}, 0, 1)
 }
 
-@(private="file")
+@(private="file", optimization_mode="favor_size")
 _vert :: #force_inline proc(v: ^Vector_State, p: [2]f32, uv: [2]f32, color: common.Color, mode: render.Vertex_Mode = .Solid) {
+    if len(v.robin_indices) > 0 do _flush_robin(v)
     append(&v.verts, render.Vertex{pos = _pt(v, p), uv = uv, color = color, mode = mode})
 }
 
-@(private="file")
+@(private="file", optimization_mode="favor_size")
 _quad :: proc(v: ^Vector_State, p0, p1, p2, p3: [2]f32, color: common.Color) {
     base := u32(len(v.verts))
     _vert(v, p0, {0, 0}, color)
@@ -1060,6 +1368,7 @@ PAINTER_VECTOR :: Painter_Interface {
     shadow         = _shadow,
     gradient       = _gradient,
     image          = _image,
+    video          = _video,
     line           = _line,
     triangles      = _triangles,
     mesh_cached    = _mesh_cached,
