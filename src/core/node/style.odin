@@ -4,6 +4,7 @@ import YG "src:yoga"
 import "base:intrinsics"
 import "base:runtime"
 import "core:math"
+import "core:slice"
 import "src:core/common"
 import css "src:core/style"
 import "src:core/text"
@@ -98,6 +99,7 @@ Style :: struct {
     text:           Text_Style,
     computed_text:  bool, // CSS computed values may legitimately be zero/transparent.
     select_mode:    User_Select,
+    cursor:         css.Keyword,
     pointer_events: Pointer_Events,
     scroll_behavior: Scroll_Behavior,
     // Not Yoga-backed: Yoga stores one node-wide overflow, CSS one per axis.
@@ -112,6 +114,8 @@ Style :: struct {
     transform:      common.Transform,
     sticky:         Maybe(Sticky),
     filter:         Maybe(Filter), // owns its shadows
+    opacity:        f32,
+    has_opacity:    bool,
     fixed:          bool,
     inline:         [dynamic]css.Declaration,
     inline_changed: bool,
@@ -196,7 +200,12 @@ _set_overflow :: proc(n: ^Node, x, y: Overflow) {
         scrollable_changed(n, ox, oy)
     }
 
-    stronger := ox if oy == .Visible else oy
+    stronger := ox
+    if ox == .Scroll || ox == .Auto || oy == .Scroll || oy == .Auto {
+        stronger = .Scroll
+    } else if ox == .Hidden || oy == .Hidden {
+        stronger = .Hidden
+    }
     YG.NodeStyleSetOverflow(n.raw, _yoga_overflow(stronger))
 }
 
@@ -228,6 +237,7 @@ _style_set_inline :: proc(self: ^Style, declarations: ..css.Declaration) {
 @(private="file")
 _style_clear_inline :: proc(self: ^Style, properties: ..css.Property) {
     s := _stored(self)
+    if len(properties) == 0 || slice.contains(properties, css.Property.Cursor) do s.cursor = .Auto
     if len(properties) == 0 {
         s.inline_changed = s.inline_changed || len(s.inline) > 0
         clear(&s.inline)
@@ -718,8 +728,20 @@ style_vtable := Style_VTable{
         if !_author(self, .Box_Sizing, css.keyword(.Border_Box if v == .BorderBox else .Content_Box)) do YG.NodeStyleSetBoxSizing(self.owner.raw, v)
         return self
     },
-    set_cursor  = proc(self: ^Style, v: Keyword) -> ^Style { _author(self, .Cursor, css.keyword(v)); return self },
-    set_opacity = proc(self: ^Style, v: f32) -> ^Style { _author(self, .Opacity, css.number(v)); return self },
+    set_cursor  = proc(self: ^Style, v: Keyword) -> ^Style { if !_author(self, .Cursor, css.keyword(v)) do _stored(self).cursor = v; return self },
+    set_opacity = proc(self: ^Style, v: f32) -> ^Style {
+        if !_author(self, .Opacity, css.number(v)) {
+            s := _stored(self)
+            clamped := clamp(v, 0, 1)
+            prev := s.opacity if s.has_opacity else 1
+            if clamped != prev {
+                s.opacity = clamped
+                s.has_opacity = true
+                s.owner->damage()
+            }
+        }
+        return self
+    },
     set_flex = proc(self: ^Style, v: f32) -> ^Style {
         if !_author(self, .Flex_Grow, css.number(v)) {
             YG.NodeStyleSetFlex(self.owner.raw, v)
@@ -1003,7 +1025,17 @@ Resolve_Transform :: proc(n: ^BaseNode) -> common.Transform {
 
 Resolve_Filter :: proc(n: ^BaseNode) -> (Filter, bool) {
     if n._internal_style == nil do return {}, false
-    return (cast(^Style)n._internal_style).filter.?
+    s := cast(^Style)n._internal_style
+    f, on := s.filter.?
+    if s.has_opacity && s.opacity < 1 {
+        if !on {
+            f = Filter{}
+            for i in 0 ..< 4 do f.color[i][i] = 1
+        }
+        f.color[3][3] *= s.opacity
+        return f, true
+    }
+    return f, on
 }
 
 Resolve_Sticky :: proc(n: ^BaseNode) -> (Sticky, bool) {
@@ -1013,6 +1045,12 @@ Resolve_Sticky :: proc(n: ^BaseNode) -> (Sticky, bool) {
 
 Resolve_Fixed :: proc(n: ^BaseNode) -> bool {
     return n._internal_style != nil && (cast(^Style)n._internal_style).fixed
+}
+
+// absolute but not fixed, Yoga keeps fixed nodes absolute too
+Resolve_Absolute :: proc(n: ^BaseNode) -> bool {
+    if n.raw == nil || Resolve_Fixed(n) do return false
+    return YG.NodeStyleGetPositionType(n.raw) == .Absolute
 }
 
 Resolve_Corner_Radius :: proc(n: ^BaseNode) -> Radii {

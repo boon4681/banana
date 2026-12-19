@@ -68,6 +68,21 @@ Flex_Pin :: struct {
     held:   f32,
 }
 
+Fast_Abs :: struct {
+    active:      bool,
+    queued:      bool,
+    has_base:    bool,
+    delta:       [2]f32,
+    base_pos:    [2]f32,
+    pending_pos: [2]f32,
+}
+
+@(private="file", thread_local)
+_fast_abs_nodes: [dynamic]^BaseNode
+
+@(private="file", thread_local)
+_fast_abs_moved: bool
+
 // scroll hook live in this file cuz core/scroll import node
 scrollable_changed: proc(n: ^BaseNode, x, y: Overflow)
 
@@ -88,6 +103,7 @@ BaseNode :: struct {
     result:             rawptr,             // the node itself unless its builder exposes another value
     result_type:        typeid,
     rect:               common.Rect,
+    fast_abs:           Fast_Abs,
     data:               rawptr,
     _internal_style:    rawptr, // must not assign directly from node initialization; it should be assigned via Set_Style
 
@@ -380,7 +396,8 @@ _real_index :: proc(parent, kid: ^BaseNode) -> int {
 
 @(private="file")
 _place :: proc(parent, k, before: ^BaseNode) {
-    telemetry.owner_parent(k.telemetry_id, parent.telemetry_id)
+    logical_parent := k.owner if k.owner != nil else parent
+    telemetry.owner_parent(k.telemetry_id, logical_parent.telemetry_id)
     real := len(parent._internal_children)
     if before != nil {
         if found := _real_index(parent, before); found >= 0 do real = found
@@ -644,8 +661,8 @@ _node_inset :: proc(r: YG.NodeRef, get: proc "c" (n: YG.NodeRef, e: YG.Edge) -> 
 @(private="file")
 _node_get_rect :: proc(self: ^BaseNode, which: RectType = .Border) -> common.Rect {
     r := self.raw
-    left   := YG.NodeLayoutGetLeft(r)
-    top    := YG.NodeLayoutGetTop(r)
+    left   := YG.NodeLayoutGetLeft(r) + self.fast_abs.delta.x
+    top    := YG.NodeLayoutGetTop(r)  + self.fast_abs.delta.y
     width  := YG.NodeLayoutGetWidth(r)
     height := YG.NodeLayoutGetHeight(r)
 
@@ -678,6 +695,40 @@ _queue_free :: proc(self: ^BaseNode) -> Node_Error {
     return Node_Error.NODE_PANIC_NOT_AWAKE
 }
 
+register_fast_abs :: proc(n: ^BaseNode) {
+    _fast_abs_moved = true
+    if n.fast_abs.queued do return
+    n.fast_abs.queued = true
+    append(&_fast_abs_nodes, n)
+}
+
+take_fast_abs_moved :: proc() -> bool {
+    m := _fast_abs_moved
+    _fast_abs_moved = false
+    return m
+}
+
+flush_fast_abs :: proc() {
+    for n in _fast_abs_nodes {
+        if n == nil || n.freed || n.raw == nil do continue
+        if n.fast_abs.active {
+            YG.NodeStyleSetPosition(n.raw, .Left, n.fast_abs.pending_pos.x)
+            YG.NodeStyleSetPosition(n.raw, .Top, n.fast_abs.pending_pos.y)
+            n.fast_abs.base_pos = n.fast_abs.pending_pos
+            n.fast_abs.delta = 0
+            n.fast_abs.active = false
+        }
+        n.fast_abs.queued = false
+    }
+    clear(&_fast_abs_nodes)
+}
+
+free_fast_abs_queue :: proc() {
+    delete(_fast_abs_nodes)
+    _fast_abs_nodes = nil
+    _fast_abs_moved = false
+}
+
 @(private="file")
 _node_free :: proc(self: ^BaseNode) {
     if self == nil || self.freed do return
@@ -688,8 +739,8 @@ _node_free :: proc(self: ^BaseNode) {
         if at := _node_index_of(owner, self); at >= 0 do ordered_remove(&owner.children, at)
         self.owner = nil
     }
+    if self.parent != nil && !self.parent.freed do _unmount(self)
     if self.structural {
-        if self.parent != nil && !self.parent.freed do _unmount(self)
         for member in self.children {
             member.owner = nil
             _node_free(member)
@@ -754,12 +805,32 @@ _remove_hook :: proc(self: ^BaseNode, at: Hooks, callback: Hook_Callback, ctx: r
 }
 
 @(private="file")
+_has_hook :: proc(self: ^BaseNode, at: Hooks, callback: Hook_Callback, ctx: rawptr) -> bool {
+    if self == nil || self.hooks == nil do return false
+    entries, ok := self.hooks[at]
+    if !ok do return false
+    for entry in entries {
+        if entry.callback == callback && entry.ctx == ctx do return true
+    }
+    return false
+}
+
+@(private="file")
 _run_hooks :: proc(self: ^BaseNode, at: Hooks) {
     if self == nil || self.hooks == nil do return
     entries, ok := self.hooks[at]
-    if !ok do return
-    for entry in entries {
+    if !ok || len(entries) == 0 do return
+    if len(entries) == 1 {
+        entry := entries[0]
         if entry.callback != nil do entry.callback(self, entry.ctx)
+        return
+    }
+    snapshot := make([]Hook_Entry, len(entries), context.temp_allocator)
+    copy(snapshot, entries[:])
+    for entry in snapshot {
+        if entry.callback == nil do continue
+        if !_has_hook(self, at, entry.callback, entry.ctx) do continue
+        entry.callback(self, entry.ctx)
     }
 }
 

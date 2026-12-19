@@ -164,14 +164,22 @@ _node_settle_damage :: proc(self: ^BaseNode) {
     _settle(self, common.Mat3X3_IDENTITY, EVERYWHERE, 0, false, false, redraw.whole(), redraw.epoch())
 }
 
-@(private="file")
+@(private="file", optimization_mode="favor_size")
 _settle :: proc(n: ^BaseNode, above: common.Mat3x3, clip: Box, bleed: f32, recorded, covered, whole: bool, epoch: u64) {
     if n.freed do return
+    hidden := !n.structural && is_hidden(n)
+    if whole {
+        n.shown = n.rect
+        if n.structural || hidden do return
+        for c in n.children do _settle(c, above, clip, bleed, recorded, covered, true, epoch)
+        return
+    }
     moved := n.rect != n.shown
     damaged := n.damage_epoch == epoch
+    if hidden && !moved && !damaged do return
     covered := covered
     m := above * _local(n, n.rect)
-    if !whole && (n.structural || !is_hidden(n)) {
+    if !hidden {
         if moved && !recorded && !damaged {
             now := n.rect
             n.rect = n.shown
