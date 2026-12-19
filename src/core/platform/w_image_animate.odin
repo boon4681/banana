@@ -18,6 +18,7 @@ Anim_Codec :: enum {
 GIF_Data :: struct {
     encoded: []u8, // owned copy; the decoder reads from it for the stream's life
     delays:  []f32,
+    scratch: []u8, // single shared decode buffer uploaded directly into ring textures
     ring:    [GIF_ANIMATION_RING]^render.Image,
     ring_at: [GIF_ANIMATION_RING]int, // frame index resident in each slot, -1 when empty
     codec:   Anim_Codec,
@@ -107,6 +108,7 @@ free_animation :: proc(anim: ^GIF_Data) {
     w := anim.window
     _anim_close(anim.codec, anim.stream)
     for img in anim.ring do if img != nil do free_image(w, img)
+    delete(anim.scratch, w.allocator)
     delete(anim.encoded, w.allocator)
     delete(anim.delays, w.allocator)
     runtime.mem_free(anim, w.allocator)
@@ -128,7 +130,8 @@ load_gif_dynamic :: proc(w: ^Window, encoded: []u8) -> (anim: ^GIF_Data, err: Im
     if !animated do return nil, .Decode_Failed
 
     count := int(_anim_scan(codec, encoded, nil))
-    if count <= 0 do return nil, .Decode_Failed
+    // Static 1-frame WebPs/GIFs should use the still-image path instead of keeping an encoded copy + stream alive.
+    if count <= 1 do return nil, .Decode_Failed
 
     raw_delays := make([]c.int, count, w.allocator)
     defer delete(raw_delays, w.allocator)
@@ -245,12 +248,16 @@ _gif_decode_next :: proc(anim: ^GIF_Data) -> bool {
     slot := index %% GIF_ANIMATION_RING
     frame_bytes := anim.width * anim.height * 4
 
-    if anim.ring[slot] == nil {
-        pixels, pix_err := make([]u8, frame_bytes, anim.window.allocator)
+    if len(anim.scratch) < frame_bytes {
+        buf, pix_err := make([]u8, frame_bytes, anim.window.allocator)
         if pix_err != nil do return false
+        delete(anim.scratch, anim.window.allocator)
+        anim.scratch = buf
+    }
+
+    if anim.ring[slot] == nil {
         image := new(render.Image, anim.window.allocator)
         image^ = render.Image {
-            data   = pixels,
             w      = u32(anim.width),
             h      = u32(anim.height),
             format = .RGBA8,
@@ -261,18 +268,25 @@ _gif_decode_next :: proc(anim: ^GIF_Data) -> bool {
 
     image := anim.ring[slot]
     ms := c.int(0)
-    if _anim_next(anim.codec, anim.stream, image.data, &ms) != 1 {
+    if _anim_next(anim.codec, anim.stream, anim.scratch[:frame_bytes], &ms) != 1 {
         anim.ring_at[slot] = -1
         if image.texture != render.INVALID_TEXTURE {
             free_image_texture(anim.window, image)
         }
         return false
     }
-    if image.texture != render.INVALID_TEXTURE {
+    when render.RENDERER_NAME != "nil" {
         prev := scoped_current(anim.window)
-        updated := render.RENDERER.update_texture(image.texture, image.data, {0, 0, f32(anim.width), f32(anim.height)})
+        if image.texture == render.INVALID_TEXTURE {
+            image.texture = render.RENDERER.create_texture(anim.scratch[:frame_bytes], anim.width, anim.height, .RGBA8)
+        } else {
+            updated := render.RENDERER.update_texture(image.texture, anim.scratch[:frame_bytes], {0, 0, f32(anim.width), f32(anim.height)})
+            if !updated {
+                render.RENDERER.unload_image(image)
+                image.texture = render.RENDERER.create_texture(anim.scratch[:frame_bytes], anim.width, anim.height, .RGBA8)
+            }
+        }
         restore_current(prev)
-        if !updated do free_image_texture(anim.window, image)
     }
     anim.ring_at[slot] = index
     anim.decoded = index + 1

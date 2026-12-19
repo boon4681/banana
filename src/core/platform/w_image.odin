@@ -2,6 +2,7 @@ package platform
 
 import "base:runtime"
 import "core:c"
+import "src:core/common"
 import "src:core/render"
 import webp "src:webp"
 import stbi "vendor:stb/image"
@@ -46,16 +47,30 @@ load_image_from_bytes :: proc(w: ^Window, encoded: []u8) -> (image: ^render.Imag
     if width > max(int) / height / 4 do return nil, .Invalid_Dimensions
 
     byte_count := width * height * 4
-    pixels, alloc_err := make([]u8, byte_count, w.allocator)
-    if alloc_err != nil do return nil, .Allocation_Failed
-    copy(pixels, decoded[:byte_count])
-
     image = new(render.Image, w.allocator)
-    image^ = render.Image {
-        data   = pixels,
-        w      = u32(width),
-        h      = u32(height),
-        format = .RGBA8,
+    when render.RENDERER_NAME != "nil" {
+        prev := scoped_current(w)
+        tex := render.RENDERER.create_texture(decoded[:byte_count], width, height, .RGBA8)
+        restore_current(prev)
+        image^ = render.Image {
+            texture = tex,
+            w       = u32(width),
+            h       = u32(height),
+            format  = .RGBA8,
+        }
+    } else {
+        pixels, alloc_err := make([]u8, byte_count, w.allocator)
+        if alloc_err != nil {
+            runtime.mem_free(image, w.allocator)
+            return nil, .Allocation_Failed
+        }
+        copy(pixels, decoded[:byte_count])
+        image^ = render.Image {
+            data   = pixels,
+            w      = u32(width),
+            h      = u32(height),
+            format = .RGBA8,
+        }
     }
     append(&w.images, image)
     return image, .None
@@ -79,14 +94,60 @@ _load_webp :: proc(w: ^Window, encoded: []u8) -> (image: ^render.Image, err: Ima
     }
 
     image = new(render.Image, w.allocator)
-    image^ = render.Image {
-        data   = pixels,
-        w      = u32(width),
-        h      = u32(height),
-        format = .RGBA8,
+    when render.RENDERER_NAME != "nil" {
+        prev := scoped_current(w)
+        tex := render.RENDERER.create_texture(pixels, width, height, .RGBA8)
+        restore_current(prev)
+        delete(pixels, w.allocator)
+        image^ = render.Image {
+            texture = tex,
+            w       = u32(width),
+            h       = u32(height),
+            format  = .RGBA8,
+        }
+    } else {
+        image^ = render.Image {
+            data   = pixels,
+            w      = u32(width),
+            h      = u32(height),
+            format = .RGBA8,
+        }
     }
     append(&w.images, image)
     return image, .None
+}
+
+create_image_from_pixels :: proc(w: ^Window, pixels: []u8, width, height: int, format: render.Pixel_Format) -> ^render.Image {
+    if w == nil || width <= 0 || height <= 0 do return nil
+    if len(pixels) < width * height * render.pixel_size(format) do return nil
+    image := new(render.Image, w.allocator)
+    image^ = render.Image {
+        w      = u32(width),
+        h      = u32(height),
+        format = format,
+    }
+    when render.RENDERER_NAME != "nil" {
+        prev := scoped_current(w)
+        image.texture = render.RENDERER.create_texture(pixels, width, height, format)
+        restore_current(prev)
+    }
+    append(&w.images, image)
+    return image
+}
+
+update_image_pixels :: proc(w: ^Window, image: ^render.Image, pixels: []u8) {
+    if w == nil || image == nil do return
+    width, height := int(image.w), int(image.h)
+    if len(pixels) < width * height * render.pixel_size(image.format) do return
+    when render.RENDERER_NAME != "nil" {
+        prev := scoped_current(w)
+        defer restore_current(prev)
+        rect := common.Rect{0, 0, f32(width), f32(height)}
+        if !render.RENDERER.update_texture(image.texture, pixels, rect) {
+            render.RENDERER.unload_image(image)
+            image.texture = render.RENDERER.create_texture(pixels, width, height, image.format)
+        }
+    }
 }
 
 // Releases GPU texture, keeping its CPU pixels.
