@@ -1,4 +1,3 @@
-#+build !js
 package inspector
 
 import "base:intrinsics"
@@ -176,7 +175,7 @@ tree_navigate :: proc(p: ^Panel, key: events.Key) -> bool {
 }
 
 tree_build :: proc(t: ^Tree_View) -> ^scroll_area.Scroll_Area {
-    t.scroll = scroll_area.New({vertical = .Auto, horizontal = .Hidden, track_color = BG, thumb_color = {75, 78, 82, 255}, thumb_hover = {103, 107, 112, 255}, button_color = BG, arrow_color = TEXT_FAINT}, "elements")
+    t.scroll = inspector_scroll(BG, "elements")
     t.scroll->style()->
         set_flex_grow(1)->
         set_flex_shrink(1)->
@@ -207,7 +206,12 @@ _ensure_rows :: proc(t: ^Tree_View, want: int) {
     for len(t.rows) < target {
         row := new(Tree_Row)
         row.root = row_box()
-        row.root->style()->set_height(ROW_HEIGHT)->set_padding_left(4)->set_gap(0)->set_display(.None)
+        row.root->style()->
+            set_height(ROW_HEIGHT)->
+            set_padding_left(4)->
+            set_gap(0)->
+            set_overflow(.Hidden)->
+            set_display(.None)
         row.root.data = row
 
         row.chevron = icon(.Chevron, 10, TEXT_DIM)
@@ -217,6 +221,7 @@ _ensure_rows :: proc(t: ^Tree_View, want: int) {
         row.root->add(row.chevron)
         for &segment in row.segments {
             segment = label("", TAG)
+            segment.root->style()->set_white_space(.No_Wrap)
             row.root->add(segment.root)
         }
         row.base_draw = row.root.draw

@@ -1,4 +1,3 @@
-#+build !js
 package inspector
 
 import "src:core/common"
@@ -6,12 +5,16 @@ import "src:core/node"
 import "src:core/painter"
 import "src:core/svg"
 import "src:ui/box"
+import "src:ui/scroll_area"
 import "src:ui/text_node"
 
 Color            :: common.Color
 
 BG               :: Color{32, 33, 36, 255}
 PANEL            :: Color{41, 42, 45, 255}
+SURFACE_WELL     :: Color{27, 28, 31, 255}
+SURFACE_POP      :: Color{45, 46, 49, 255}
+SURFACE_TIP      :: Color{24, 25, 28, 252}
 LINE             :: Color{60, 64, 67, 255}
 TEXT             :: Color{232, 234, 237, 255}
 TEXT_DIM         :: Color{154, 160, 166, 255}
@@ -27,7 +30,14 @@ ROW_HOVER        :: Color{53, 54, 58, 255}
 ROW_SELECT       :: Color{29, 60, 97, 255}
 ROW_MATCH        :: Color{92, 78, 22, 255}
 BTN_ON           :: Color{26, 115, 232, 255}
-BTN_HOVER        :: Color{55, 56, 60, 255}
+BTN_BG           :: Color{53, 54, 58, 255}
+BTN_HOVER        :: Color{62, 64, 68, 255}
+REC_BG           :: Color{92, 43, 41, 255}
+REC_EDGE         :: Color{140, 58, 54, 255}
+DANGER           :: Color{242, 139, 130, 255}
+SUCCESS          :: Color{129, 201, 149, 255}
+SCROLL_THUMB     :: Color{75, 78, 82, 255}
+SCROLL_THUMB_HOT :: Color{103, 107, 112, 255}
 
 C_CONTENT        :: Color{111, 168, 220, 255}
 C_PADDING        :: Color{147, 196, 125, 255}
@@ -43,6 +53,16 @@ ROW_HEIGHT       :: f32(18)
 INDENT_STEP      :: f32(12)
 FONT_SIZE        :: f32(11)
 FONT_SIZE_SM     :: f32(10)
+SIDE_TITLE_SIZE  :: f32(14)
+
+SUB_BAR_H        :: f32(34)
+SIDE_MIN_W       :: f32(296)
+SIDE_MAX_W       :: f32(360)
+SIDE_PAD         :: f32(14)
+
+RADIUS_SM        :: f32(3)
+RADIUS_MD        :: f32(4)
+RADIUS_LG        :: f32(6)
 
 @(private = "file")
 ICON_PICKER_SVG :: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-square-dashed-mouse-pointer"><path d="M12.034 12.681a.498.498 0 0 1 .647-.647l9 3.5a.5.5 0 0 1-.033.943l-3.444 1.068a1 1 0 0 0-.66.66l-1.067 3.443a.5.5 0 0 1-.943.033z"></path><path d="M5 3a2 2 0 0 0-2 2"></path><path d="M19 3a2 2 0 0 1 2 2"></path><path d="M5 21a2 2 0 0 1-2-2"></path><path d="M9 3h1"></path><path d="M9 21h2"></path><path d="M14 3h1"></path><path d="M3 9v1"></path><path d="M21 9v2"></path><path d="M3 14v1"></path></svg>`
@@ -97,6 +117,18 @@ divider :: proc(vertical: bool) -> ^box.Box {
         d->style()->set_height(1)->set_width(100, node.percent)->set_flex_shrink(0)
     }
     return d
+}
+
+inspector_scroll :: proc(bg: Color, key: string) -> ^scroll_area.Scroll_Area {
+    return scroll_area.New({
+        vertical     = .Auto,
+        horizontal   = .Hidden,
+        track_color  = bg,
+        thumb_color  = SCROLL_THUMB,
+        thumb_hover  = SCROLL_THUMB_HOT,
+        button_color = bg,
+        arrow_color  = TEXT_FAINT,
+    }, key)
 }
 
 own_style :: proc(n: ^node.Node) {

@@ -1,55 +1,27 @@
-#+build !js
 package inspector
 
 import "base:intrinsics"
 import "core:strings"
 import "core:sync"
-import "core:thread"
 import "core:time"
+import "src:core/common"
 import "src:core/events"
 import "src:core/hit_test"
 import "src:core/node"
 import "src:core/platform"
+import "src:core/telemetry"
 
 Options :: struct {
-    width:      int,
-    height:     int,
-    title:      cstring,
-    font_paths: []string,
+    width:        int,
+    height:       int,
+    title:        cstring,
+    font_paths:   []string,
     overlay_font: ^node.Font,
-    refresh: f32,
-}
-
-WINDOWS_FONTS :: []string {
-    "C:/Windows/Fonts/segoeui.ttf",
-    "C:/Windows/Fonts/consola.ttf",
-    "C:/Windows/Fonts/arial.ttf",
-}
-
-MAC_FONTS :: []string {
-    "/System/Library/Fonts/SFNS.ttf",
-    "/System/Library/Fonts/Helvetica.ttc",
-    "/System/Library/Fonts/Supplemental/Arial.ttf",
-    "/System/Library/Fonts/Menlo.ttc",
-}
-
-LINUX_FONTS :: []string {
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/TTF/DejaVuSans.ttf",
-    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-}
-
-when ODIN_OS == .Windows {
-    DEFAULT_FONTS :: WINDOWS_FONTS
-} else when ODIN_OS == .Darwin {
-    DEFAULT_FONTS :: MAC_FONTS
-} else {
-    DEFAULT_FONTS :: LINUX_FONTS
+    refresh:      f32,
+    user_data:    rawptr,
+    on_open:      proc(win: ^platform.Window, init: rawptr) -> rawptr,
+    on_frame:     proc(win: ^platform.Window, ctx: rawptr, dt: f32),
+    on_close:     proc(win: ^platform.Window, ctx: rawptr),
 }
 
 @(private) SWALLOW_UP :: u32(2)
@@ -67,6 +39,7 @@ Inspector :: struct {
     commands:  [dynamic]Command,
 
     want_snapshot: u32,
+    owner:         int,
     pick_mode:     u32,
     swallow:       u32,
     hover_id:      Node_Id,
@@ -85,24 +58,34 @@ Inspector :: struct {
     captured_pointer: bool,
     overlay_shown:    bool,
 
-    booted: sync.Sema,
-    worker: ^thread.Thread,
+    host: Host,
 }
 
 @(private)
 _app: ^Inspector
 
-New :: proc(app: ^platform.Window, opts: Options = {}) -> ^Inspector {
+@(private)
+_apply_defaults :: proc(opts: ^Options) {
+    if opts.width <= 0 do opts.width = 1040
+    if opts.height <= 0 do opts.height = 680
+    if opts.title == nil do opts.title = "Banana Inspector"
+    if len(opts.font_paths) == 0 {
+        paths := make([]string, len(DEFAULT_FONTS))
+        copy(paths, DEFAULT_FONTS)
+        opts.font_paths = paths
+    }
+    if opts.refresh <= 0 do opts.refresh = 0.12
+}
+
+@(private)
+_attach_app :: proc(app: ^platform.Window, opts: Options) -> ^Inspector {
     if app == nil || _app != nil do return nil
 
     insp := new(Inspector)
     insp.app = app
+    insp.owner = sync.current_thread_id()
     insp.opts = opts
-    if insp.opts.width <= 0 do insp.opts.width = 1040
-    if insp.opts.height <= 0 do insp.opts.height = 680
-    if insp.opts.title == nil do insp.opts.title = "Banana Inspector"
-    if len(insp.opts.font_paths) == 0 do insp.opts.font_paths = DEFAULT_FONTS
-    if insp.opts.refresh <= 0 do insp.opts.refresh = 0.12
+    _apply_defaults(&insp.opts)
     if insp.opts.overlay_font == nil {
         insp.opts.overlay_font = app.root->style()->get_font()
     }
@@ -117,33 +100,26 @@ New :: proc(app: ^platform.Window, opts: Options = {}) -> ^Inspector {
 
     _app = insp
     _install_guards(app)
-
-    insp.worker = thread.create_and_start_with_data(rawptr(insp), _panel_thread)
-    if !sync.sema_wait_with_timeout(&insp.booted, 10 * time.Second) {
-        intrinsics.atomic_store(&insp.quit, 1)
-    }
+    telemetry.record_this_thread()
     return insp
 }
 
-destroy :: proc(insp: ^Inspector) {
-    if insp == nil do return
+@(private)
+_detach_app :: proc(insp: ^Inspector) {
     if insp.captured_pointer {
         insp.captured_pointer = false
         platform.set_pointer_capture(false)
     }
-    intrinsics.atomic_store(&insp.quit, 1)
-    if insp.worker != nil {
-        thread.join(insp.worker)
-        thread.destroy(insp.worker)
-        insp.worker = nil
-    }
+    for command in insp.commands do delete(command.value)
+    delete(insp.commands)
     snapshot_destroy(insp.write)
     snapshot_destroy(insp.ready)
     snapshot_destroy(insp.read)
     free(insp.write)
     free(insp.ready)
     free(insp.read)
-    _app = nil
+    telemetry.stop_recording()
+    if _app == insp do _app = nil
     free(insp)
 }
 
@@ -152,7 +128,10 @@ open :: proc(insp: ^Inspector) -> bool {
 }
 
 update :: proc(insp: ^Inspector) {
-    if insp == nil || insp.app == nil do return
+    if insp == nil || insp.app == nil || sync.current_thread_id() != insp.owner do return
+    defer _host_sync(insp)
+    inspector_start := common.profile_begin(.Inspector)
+    defer common.profile_end(.Inspector, inspector_start)
     app := insp.app
     scale := app.scale if app.scale > 0 else 1
     viewport := [2]f32{f32(app.width) / scale, f32(app.height) / scale}

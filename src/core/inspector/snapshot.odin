@@ -1,4 +1,3 @@
-#+build !js
 package inspector
 
 import "base:runtime"

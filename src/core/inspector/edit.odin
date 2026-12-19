@@ -1,4 +1,3 @@
-#+build !js
 package inspector
 
 import "base:intrinsics"
@@ -45,10 +44,7 @@ push_command :: proc(insp: ^Inspector, command: Command) {
 
 // App thread.
 run_commands :: proc(insp: ^Inspector) {
-    sync.lock(&insp.mu)
-    pending := insp.commands
-    insp.commands = nil
-    sync.unlock(&insp.mu)
+    pending := take_commands(insp)
     if len(pending) == 0 do return
 
     for command in pending {
@@ -73,17 +69,17 @@ run_commands :: proc(insp: ^Inspector) {
 
 input_field :: proc(placeholder: string, key: string) -> ^ui_input.Input {
     field := ui_input.New(placeholder, {
-        background         = BG,
+        background         = SURFACE_WELL,
         border_color       = LINE,
         border_focus_color = ACCENT,
         border_width       = 1,
-        radius             = 3,
+        radius             = RADIUS_MD,
         placeholder_color  = TEXT_FAINT,
         caret_color        = TEXT,
     }, key)
     field->style()->
-        set_height(20)->
-        set_padding_inline(6)->
+        set_height(22)->
+        set_padding_inline(7)->
         set_padding_block(0)->
         set_font_size(FONT_SIZE)->
         set_color(TEXT)

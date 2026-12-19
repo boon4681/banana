@@ -1,4 +1,3 @@
-#+build !js
 package inspector
 
 import "core:fmt"
@@ -40,6 +39,7 @@ Style_View :: struct {
     content_lit: bool,
     size:    Label,
     props:   [len(Prop_Key)]Prop,
+    hovered_prop: int,
     swatch:  ^Icon,
     editor:  Editor,
 }
@@ -109,17 +109,20 @@ PROP_NAMES := [Prop_Key]string {
 }
 
 styles_build :: proc(v: ^Style_View) -> ^scroll_area.Scroll_Area {
-    v.scroll = scroll_area.New({vertical = .Auto, horizontal = .Hidden, track_color = PANEL, thumb_color = {75, 78, 82, 255}, thumb_hover = {103, 107, 112, 255}, button_color = PANEL, arrow_color = TEXT_FAINT}, "styles")
+    v.hovered_prop = -1
+    v.scroll = inspector_scroll(PANEL, "styles")
     v.scroll->style()->
-        set_width(300)->
-        set_flex_shrink(0)->
+        set_width(100, node.percent)->
+        set_flex_grow(1)->
+        set_flex_shrink(1)->
         set_height(100, node.percent)
 
     header := row_box("styles-header")
-    header->style()->set_height(24)->set_padding_left(10)->set_padding_right(SCROLLBAR_GUTTER)->set_width(100, node.percent)
-    v.heading = label("no element selected", TEXT_DIM, FONT_SIZE)
+    header->style()->set_height(30)->set_padding_left(SIDE_PAD)->set_padding_right(SCROLLBAR_GUTTER)->set_width(100, node.percent)->set_overflow(.Hidden)
+    v.heading = label("No element selected", TEXT_DIM, FONT_SIZE)
+    v.heading.root->style()->set_white_space(.No_Wrap)
     header->add(v.heading.root)
-    v.scroll->add(header)
+    v.scroll->add(header, divider(false))
     v.scroll->add(editor_build(&v.editor))
 
     frame := box.New({}, "box-model")
@@ -129,9 +132,10 @@ styles_build :: proc(v: ^Style_View) -> ^scroll_area.Scroll_Area {
         set_height(196)->
         set_flex_wrap(.NoWrap)->
         set_align_items(.Stretch)->
-        set_padding_left(10)->
+        set_overflow(.Hidden)->
+        set_padding_left(SIDE_PAD)->
         set_padding_right(SCROLLBAR_GUTTER)->
-        set_padding_top(4)->
+        set_padding_top(8)->
         set_padding_bottom(12)
 
     v.content_lit = true
@@ -143,10 +147,15 @@ styles_build :: proc(v: ^Style_View) -> ^scroll_area.Scroll_Area {
     v.content = frame_box(C_CONTENT, BAND_EDGE, "content-box")
     v.content->style()->
         set_flex_grow(1)->
+        set_flex_shrink(1)->
+        set_min_width(0)->
         set_align_items(.Center)->
         set_justify_content(.Center)->
+        set_padding_inline(4)->
+        set_overflow(.Hidden)->
         set_min_height(26)
     v.size = label("-", ON_BAND, FONT_SIZE_SM)
+    v.size.root->style()->set_white_space(.No_Wrap)
     v.content->add(v.size.root)
 
     v.padding.slot->add(v.content)
@@ -157,14 +166,19 @@ styles_build :: proc(v: ^Style_View) -> ^scroll_area.Scroll_Area {
     v.scroll->add(frame)
     v.scroll->add(divider(false))
 
+    sec := row_box("styles-section")
+    sec->style()->set_height(24)->set_padding_left(SIDE_PAD)->set_padding_right(SCROLLBAR_GUTTER)->set_width(100, node.percent)
+    sec->add(label("Computed styles", TEXT_FAINT, FONT_SIZE_SM).root)
+    v.scroll->add(sec)
+
     for key in Prop_Key {
         p: Prop
         p.root = row_box()
         p.root->style()->
             set_width(100, node.percent)->
-            set_padding_left(10)->
+            set_padding_left(SIDE_PAD)->
             set_padding_right(SCROLLBAR_GUTTER)->
-            set_padding_block(2)->
+            set_padding_block(3)->
             set_justify_content(.SpaceBetween)->
             set_gap(10)
         p.name = label(PROP_NAMES[key], TEXT_DIM, FONT_SIZE)
@@ -193,25 +207,28 @@ _band :: proc(color: Color, name: string) -> (b: Band) {
     b.tint = color
     b.lit = true
     b.root = frame_box(color, BAND_EDGE, "band")
-    b.root->style()->set_flex_grow(1)->set_padding(1)
+    b.root->style()->set_flex_grow(1)->set_flex_shrink(1)->set_min_width(0)->set_padding(1)->set_overflow(.Hidden)
 
-    b.tag = label(name, ON_BAND, FONT_SIZE_SM)
+    b.tag = label(name, ON_BAND, FONT_SIZE_SM - 1)
     b.tag.root->style()->
         set_position(.Absolute)->
-        set_left(6)->
-        set_top(3)
+        set_left(4)->
+        set_top(2)->
+        set_white_space(.No_Wrap)
 
     top := row_box()
-    top->style()->set_height(17)->set_justify_content(.Center)->set_align_items(.Center)
+    top->style()->set_height(17)->set_justify_content(.Center)->set_align_items(.Center)->set_overflow(.Hidden)
     b.top = label("-", ON_BAND, FONT_SIZE_SM)
+    b.top.root->style()->set_white_space(.No_Wrap)
     top->add(b.top.root)
 
     middle := row_box()
-    middle->style()->set_flex_grow(1)->set_align_items(.Stretch)
+    middle->style()->set_flex_grow(1)->set_min_width(0)->set_align_items(.Stretch)
 
     left := row_box()
-    left->style()->set_width(26)->set_justify_content(.Center)->set_align_items(.Center)
+    left->style()->set_width(24)->set_justify_content(.Center)->set_align_items(.Center)->set_overflow(.Hidden)
     b.left = label("-", ON_BAND, FONT_SIZE_SM)
+    b.left.root->style()->set_white_space(.No_Wrap)
     left->add(b.left.root)
 
     b.slot = node.New("slot")
@@ -219,21 +236,25 @@ _band :: proc(color: Color, name: string) -> (b: Band) {
         set_flex_grow(1)->
         set_flex_shrink(1)->
         set_flex_basis(0, node.percent)->
+        set_min_width(0)->
         set_flex_direction(.Column)->
         set_justify_content(.Center)->
-        set_align_items(.Stretch)
+        set_align_items(.Stretch)->
+        set_overflow(.Hidden)
 
     right := row_box()
-    right->style()->set_width(26)->set_justify_content(.Center)->set_align_items(.Center)
+    right->style()->set_width(24)->set_justify_content(.Center)->set_align_items(.Center)->set_overflow(.Hidden)
     b.right = label("-", ON_BAND, FONT_SIZE_SM)
+    b.right.root->style()->set_white_space(.No_Wrap)
     right->add(b.right.root)
 
     b.root.hole = auto_cast(b.slot)
     middle->add(left, b.slot, right)
 
     bottom := row_box()
-    bottom->style()->set_height(17)->set_justify_content(.Center)->set_align_items(.Center)
+    bottom->style()->set_height(17)->set_justify_content(.Center)->set_align_items(.Center)->set_overflow(.Hidden)
     b.bottom = label("-", ON_BAND, FONT_SIZE_SM)
+    b.bottom.root->style()->set_white_space(.No_Wrap)
     bottom->add(b.bottom.root)
 
     b.root->add(b.tag.root, top, middle, bottom)
@@ -251,7 +272,7 @@ styles_update :: proc(v: ^Style_View, snap: ^Snapshot, id: Node_Id) {
         }
     }
     if index < 0 {
-        label_set(v.heading, "no element selected")
+        label_set(v.heading, "No element selected")
         label_color(v.heading, TEXT_DIM)
         _band_set(v.margin, {})
         _band_set(v.border, {})
@@ -274,7 +295,7 @@ styles_update :: proc(v: ^Style_View, snap: ^Snapshot, id: Node_Id) {
 
     content_w := e.rect.w - e.border[0] - e.border[2] - e.padding[0] - e.padding[2]
     content_h := e.rect.h - e.border[1] - e.border[3] - e.padding[1] - e.padding[3]
-    label_set(v.size, fmt.tprintf("%s×%s", _num(content_w), _num(content_h)))
+    label_set(v.size, fmt.tprintf("%s×%s", _box_num(content_w), _box_num(content_h)))
 
     set :: proc(v: ^Style_View, key: Prop_Key, value: string) {
         label_set(v.props[key].value, value)
@@ -338,6 +359,27 @@ styles_hover :: proc(v: ^Style_View, mx, my: f32) {
         v.content.fill = C_CONTENT if lit else Color{}
         label_color(v.size, ON_BAND if lit else TEXT_DIM)
     }
+
+    next_prop := -1
+    if common.rect_intersect(v.scroll.rect, mx, my) {
+        sx, sy := hit_test.to_local(auto_cast v.scroll, mx, my)
+        for key in Prop_Key {
+            if key == .Clip do continue
+            if common.rect_intersect(v.props[key].root.rect, sx, sy) {
+                next_prop = int(key)
+                break
+            }
+        }
+    }
+    if next_prop != v.hovered_prop {
+        if v.hovered_prop >= 0 {
+            v.props[v.hovered_prop].root->style().background = Color{}
+        }
+        v.hovered_prop = next_prop
+        if v.hovered_prop >= 0 {
+            v.props[v.hovered_prop].root->style().background = ROW_HOVER
+        }
+    }
 }
 
 @(private = "file")
@@ -372,7 +414,15 @@ _band_set :: proc(b: Band, edges: [4]f32) {
 @(private = "file")
 _edge :: proc(v: f32) -> string {
     if math.is_nan(v) do return "-"
-    return _num(v)
+    return _box_num(v)
+}
+
+@(private = "file")
+_box_num :: proc(v: f32) -> string {
+    if math.is_nan(v) do return "-"
+    rounded := math.round(v * 10) / 10
+    if rounded == math.trunc(rounded) && abs(rounded) < 1e9 do return fmt.tprintf("%d", int(rounded))
+    return fmt.tprintf("%.1f", rounded)
 }
 
 @(private = "file")
