@@ -70,6 +70,8 @@ destroy :: proc(e: ^Engine) {
     delete(e.areas)
     for filter in e.filters { delete(filter.shadows) }
     delete(e.filters)
+    free_rule_index(e)
+    delete(e.idx_id); delete(e.idx_class); delete(e.idx_tag); delete(e.idx_universal)
     clear_events(e)
     delete(e.sheets); delete(e.nodes); delete(e.changes); delete(e.families)
     delete(e.expressions); delete(e.transforms); delete(e.custom_names); delete(e.events)
@@ -252,11 +254,53 @@ font_faces :: proc(e: ^Engine, allocator := context.temp_allocator) -> []Font_Fa
     return faces[:]
 }
 @(private)
-scan_selector_flags :: proc(sel: Selector, has_empty, has_rel, has_has_or_sib: ^bool) {
-    for step in sel.steps {
+free_rule_index :: proc(e: ^Engine) {
+    context.allocator = e.allocator
+    for _, list in e.idx_id { delete(list) }
+    clear(&e.idx_id)
+    for _, list in e.idx_class { delete(list) }
+    clear(&e.idx_class)
+    for _, list in e.idx_tag { delete(list) }
+    clear(&e.idx_tag)
+    clear(&e.idx_universal)
+}
+@(private)
+index_bucket_add :: proc(m: ^map[string][dynamic]Indexed_Selector, key: string, entry: Indexed_Selector) {
+    if list, ok := &m^[key]; ok {
+        append(list, entry)
+    } else {
+        list := make([dynamic]Indexed_Selector, 0, 4)
+        append(&list, entry)
+        m^[key] = list
+    }
+}
+@(private)
+scan_ancestor_tests :: proc(tests: []Selector_Test, has_state, has_class, has_attr: ^bool) {
+    for test in tests {
+        #partial switch test.kind {
+        case .State: has_state^ = true
+        case .Class: has_class^ = true
+        case .Attribute_Exists, .Attribute_Equals, .Attribute_Includes, .Attribute_Dash,
+             .Attribute_Prefix, .Attribute_Suffix, .Attribute_Substring:
+            has_attr^ = true
+        case .Is, .Where, .Has:
+            for nested in test.selectors {
+                for step in nested.steps {
+                    scan_ancestor_tests(step.tests, has_state, has_class, has_attr)
+                }
+            }
+        }
+    }
+}
+@(private)
+scan_selector_flags :: proc(sel: Selector, has_empty, has_rel, has_has_or_sib, has_anc_state, has_anc_class, has_anc_attr: ^bool) {
+    for step, si in sel.steps {
         if step.next == .Adjacent_Sibling || step.next == .General_Sibling {
             has_rel^ = true
             has_has_or_sib^ = true
+        }
+        if si > 0 {
+            scan_ancestor_tests(step.tests, has_anc_state, has_anc_class, has_anc_attr)
         }
         for test in step.tests {
             #partial switch test.kind {
@@ -267,7 +311,7 @@ scan_selector_flags :: proc(sel: Selector, has_empty, has_rel, has_has_or_sib: ^
                 has_rel^ = true
                 has_has_or_sib^ = true
                 for nested in test.selectors {
-                    scan_selector_flags(nested, has_empty, has_rel, has_has_or_sib)
+                    scan_selector_flags(nested, has_empty, has_rel, has_has_or_sib, has_anc_state, has_anc_class, has_anc_attr)
                 }
             case .First_Child, .Last_Child, .Only_Child,
                  .First_Of_Type, .Last_Of_Type, .Only_Of_Type,
@@ -275,7 +319,7 @@ scan_selector_flags :: proc(sel: Selector, has_empty, has_rel, has_has_or_sib: ^
                 has_rel^ = true
             case .Is, .Where:
                 for nested in test.selectors {
-                    scan_selector_flags(nested, has_empty, has_rel, has_has_or_sib)
+                    scan_selector_flags(nested, has_empty, has_rel, has_has_or_sib, has_anc_state, has_anc_class, has_anc_attr)
                 }
             }
         }
@@ -283,17 +327,46 @@ scan_selector_flags :: proc(sel: Selector, has_empty, has_rel, has_has_or_sib: ^
 }
 @(private)
 refresh_selector_flags :: proc(e: ^Engine) {
+    context.allocator = e.allocator
+    free_rule_index(e)
     has_empty, has_rel, has_has_or_sib := false, false, false
-    for sheet in e.sheets {
-        for rule in sheet.desc.rules {
-            for sel in rule.selectors {
-                scan_selector_flags(sel, &has_empty, &has_rel, &has_has_or_sib)
+    has_anc_state, has_anc_class, has_anc_attr := false, false, false
+    for sheet, si in e.sheets {
+        for rule, ri in sheet.desc.rules {
+            for sel, sel_i in rule.selectors {
+                scan_selector_flags(sel, &has_empty, &has_rel, &has_has_or_sib, &has_anc_state, &has_anc_class, &has_anc_attr)
+                entry := Indexed_Selector{sheet_idx = i32(si), rule_idx = i32(ri), sel_idx = i32(sel_i), spec = specificity(sel)}
+                if len(sel.steps) == 0 {
+                    append(&e.idx_universal, entry)
+                    continue
+                }
+                id_key, class_key, tag_key: string
+                for test in sel.steps[0].tests {
+                    if test.negate { continue }
+                    #partial switch test.kind {
+                    case .Id:    if id_key == ""    { id_key = test.name }
+                    case .Class: if class_key == "" { class_key = test.name }
+                    case .Tag:   if tag_key == ""   { tag_key = test.name }
+                    }
+                }
+                if id_key != "" {
+                    index_bucket_add(&e.idx_id, id_key, entry)
+                } else if class_key != "" {
+                    index_bucket_add(&e.idx_class, class_key, entry)
+                } else if tag_key != "" {
+                    index_bucket_add(&e.idx_tag, tag_key, entry)
+                } else {
+                    append(&e.idx_universal, entry)
+                }
             }
         }
     }
     e.has_empty_selector = has_empty
     e.has_relational_selector = has_rel
     e.has_has_or_sibling = has_has_or_sib
+    e.has_ancestor_state_selector = has_anc_state
+    e.has_ancestor_class_selector = has_anc_class
+    e.has_ancestor_attr_selector = has_anc_attr
 }
 add_stylesheet :: proc(e: ^Engine, desc: Stylesheet_Desc, options := Sheet_Options{origin = .Author}) -> (Sheet_Id, Error) {
     if err := validate(desc, options); err != .None { return 0, err }
@@ -371,22 +444,24 @@ set_inline :: proc(e: ^Engine, id: Node_Id, declarations: []Declaration) -> Erro
 }
 clear_inline :: proc(e: ^Engine, id: Node_Id) -> Error { return set_inline(e, id, nil) }
 // tell the engine this node changed, next update restyle it
-changed :: proc(e: ^Engine, id: Node_Id) {
+@(private = "file")
+invalidate_node :: proc(e: ^Engine, id: Node_Id, propagate_descendants: bool) {
     if e.has_has_or_sibling {
         e.dirty = true; e.sheets_dirty = true; e.tree_dirty = true
         return
     }
     if i := node_index(e, id); i >= 0 {
         e.nodes[i].sheet_cached = false
-        e.nodes[i].reparented = true
+        if propagate_descendants { e.nodes[i].reparented = true }
         e.dirty = true
         return
     }
     e.dirty = true; e.sheets_dirty = true; e.tree_dirty = true
 }
-classes_changed :: changed
-attribute_changed :: changed
-states_changed :: changed
+changed :: proc(e: ^Engine, id: Node_Id) { invalidate_node(e, id, true) }
+classes_changed :: proc(e: ^Engine, id: Node_Id) { invalidate_node(e, id, e.has_ancestor_class_selector) }
+attribute_changed :: proc(e: ^Engine, id: Node_Id) { invalidate_node(e, id, e.has_ancestor_attr_selector) }
+states_changed :: proc(e: ^Engine, id: Node_Id) { invalidate_node(e, id, e.has_ancestor_state_selector) }
 children_changed :: proc(e: ^Engine, id: Node_Id) {
     if e.has_relational_selector {
         e.dirty = true; e.sheets_dirty = true; e.tree_dirty = true
@@ -572,6 +647,59 @@ compute_values_subset :: proc(e: ^Engine, target, parent: ^Record, winning: ^[Pr
     }
     return changed
 }
+@(private = "file", optimization_mode="favor_size")
+apply_indexed_bucket :: proc(
+    e: ^Engine,
+    node: ^Record,
+    bucket: []Indexed_Selector,
+    ranks: ^[Pseudo_Element][Property]Rank,
+    winning: ^[Pseudo_Element][Property]^Declaration,
+    ready: ^[Pseudo_Element]bool,
+    styled: ^[Pseudo_Element]bool,
+    motion_ranks: ^[Motion_Property]Rank,
+    custom_ranks: []Rank,
+    custom_winning: []^Declaration,
+) {
+    for entry in bucket {
+        sheet := &e.sheets[entry.sheet_idx]
+        ri := int(entry.rule_idx)
+        rule := &sheet.desc.rules[ri]
+        if len(rule.conditions) > 0 && !media_matches(e.environment, rule.conditions) { continue }
+        selector := rule.selectors[entry.sel_idx]
+        if !matches(e, node.id, selector.steps) { continue }
+        pseudo := selector.pseudo
+        spec := entry.spec
+        if !ready[pseudo] {
+            for p in Property { ranks[pseudo][p].tier = -1 }
+            winning[pseudo] = {}
+            ready[pseudo] = true
+        }
+        for d, di in rule.declarations {
+            tier := 0 if sheet.options.origin == .Defaults else (3 if d.important else 1)
+            rank := Rank{tier, spec, sheet.options.order, sheet.id, ri, di}
+            if wins(rank, ranks[pseudo][d.property]) {
+                ranks[pseudo][d.property] = rank; winning[pseudo][d.property] = &rule.declarations[di]
+                styled[pseudo] = true
+                if pseudo == .None { node.winners[d.property] = {sheet.id, i32(ri), i32(di), spec, true, d.important, false} }
+            }
+        }
+        if pseudo != .None { continue }
+        for d, di in rule.custom {
+            tier := 0 if sheet.options.origin == .Defaults else (3 if d.declaration.important else 1)
+            rank := Rank{tier, spec, sheet.options.order, sheet.id, ri, di}
+            index := e.custom_names[d.name]
+            if wins(rank, custom_ranks[index]) { custom_ranks[index] = rank; custom_winning[index] = &rule.custom[di].declaration }
+        }
+        for d, di in rule.motion {
+            tier := 0 if sheet.options.origin == .Defaults else (3 if d.important else 1)
+            rank := Rank{tier, spec, sheet.options.order, sheet.id, ri, di}
+            if wins(rank, motion_ranks[d.property]) {
+                motion_ranks[d.property] = rank
+                node.motion_winners[d.property] = {sheet.id, i32(ri), i32(di), spec, true, d.important, false}
+            }
+        }
+    }
+}
 @(private, optimization_mode="favor_size")
 compute :: proc(e: ^Engine, i: int) -> Error {
     node := &e.nodes[i]
@@ -753,49 +881,23 @@ compute :: proc(e: ^Engine, i: int) -> Error {
     for &rank in custom_ranks { rank.tier = -1 }
     for &ref, index in node.custom { ref = parent.custom[index] if parent != nil && index < len(parent.custom) else Custom_Ref{} }
 
-    for sheet in e.sheets {
-        for rule, ri in sheet.desc.rules {
-            if !media_matches(e.environment, rule.conditions) { continue }
-            matched: [Pseudo_Element]bool
-            spec: [Pseudo_Element]Specificity
-            for selector in rule.selectors {
-                if matches(e, node.id, selector.steps) {
-                    candidate := specificity(selector)
-                    if !matched[selector.pseudo] || compare_specificity(candidate, spec[selector.pseudo]) > 0 { spec[selector.pseudo] = candidate }
-                    matched[selector.pseudo] = true
-                }
-            }
-            for pseudo in Pseudo_Element {
-                if !matched[pseudo] { continue }
-                if !ready[pseudo] {
-                    for p in Property { ranks[pseudo][p].tier = -1 }
-                    winning[pseudo] = {}
-                    ready[pseudo] = true
-                }
-                for d, di in rule.declarations {
-                    tier := 0 if sheet.options.origin == .Defaults else (3 if d.important else 1)
-                    rank := Rank{tier, spec[pseudo], sheet.options.order, sheet.id, ri, di}
-                    if wins(rank, ranks[pseudo][d.property]) {
-                        ranks[pseudo][d.property] = rank; winning[pseudo][d.property] = &rule.declarations[di]
-                        styled[pseudo] = true
-                        if pseudo == .None { node.winners[d.property] = {sheet.id, i32(ri), i32(di), spec[pseudo], true, d.important, false} }
-                    }
-                }
-            }
-            if !matched[.None] { continue }
-            for d, di in rule.custom {
-                tier := 0 if sheet.options.origin == .Defaults else (3 if d.declaration.important else 1)
-                rank := Rank{tier, spec[.None], sheet.options.order, sheet.id, ri, di}
-                index := e.custom_names[d.name]
-                if wins(rank, custom_ranks[index]) { custom_ranks[index] = rank; custom_winning[index] = &rule.custom[di].declaration }
-            }
-            for d, di in rule.motion {
-                tier := 0 if sheet.options.origin == .Defaults else (3 if d.important else 1)
-                rank := Rank{tier, spec[.None], sheet.options.order, sheet.id, ri, di}
-                if wins(rank, motion_ranks[d.property]) {
-                    motion_ranks[d.property] = rank
-                    node.motion_winners[d.property] = {sheet.id, i32(ri), i32(di), spec[.None], true, d.important, false}
-                }
+    if len(e.idx_universal) > 0 {
+        apply_indexed_bucket(e, node, e.idx_universal[:], &ranks, &winning, &ready, &styled, &motion_ranks, custom_ranks, custom_winning)
+    }
+    if len(e.idx_tag) > 0 && e.tree.tag != nil {
+        if bucket, ok := e.idx_tag[e.tree.tag(e.tree.data, node.id)]; ok {
+            apply_indexed_bucket(e, node, bucket[:], &ranks, &winning, &ready, &styled, &motion_ranks, custom_ranks, custom_winning)
+        }
+    }
+    if len(e.idx_id) > 0 && e.tree.id != nil {
+        if bucket, ok := e.idx_id[e.tree.id(e.tree.data, node.id)]; ok {
+            apply_indexed_bucket(e, node, bucket[:], &ranks, &winning, &ready, &styled, &motion_ranks, custom_ranks, custom_winning)
+        }
+    }
+    if len(e.idx_class) > 0 && e.tree.classes != nil {
+        for cls in e.tree.classes(e.tree.data, node.id) {
+            if bucket, ok := e.idx_class[cls]; ok {
+                apply_indexed_bucket(e, node, bucket[:], &ranks, &winning, &ready, &styled, &motion_ranks, custom_ranks, custom_winning)
             }
         }
     }

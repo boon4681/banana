@@ -748,6 +748,12 @@ Record :: struct {
     sheet_custom_winning: []^Declaration,
     sheet_custom_tiers:   []u8,
 }
+Indexed_Selector :: struct {
+    sheet_idx: i32,
+    rule_idx:  i32,
+    sel_idx:   i32,
+    spec:      Specificity,
+}
 Engine :: struct {
     tree:                 Tree_API,
     allocator:            runtime.Allocator,
@@ -755,6 +761,10 @@ Engine :: struct {
     nodes:                [dynamic]Record,
     node_lookup:          map[Node_Id]int,
     order:                [dynamic]int,
+    idx_id:               map[string][dynamic]Indexed_Selector,
+    idx_class:            map[string][dynamic]Indexed_Selector,
+    idx_tag:              map[string][dynamic]Indexed_Selector,
+    idx_universal:        [dynamic]Indexed_Selector,
     // interned so Value.number can point at them, index 0 is reserved for empty or none
     families:             [dynamic][]string,
     expressions:          [dynamic]Expression,
@@ -774,10 +784,13 @@ Engine :: struct {
     dirty:                   bool,
     sheets_dirty:            bool,
     tree_dirty:              bool,
-    has_empty_selector:      bool,
-    has_relational_selector: bool,
-    has_has_or_sibling:      bool,
-    font_size_animated:      bool,
+    has_empty_selector:          bool,
+    has_relational_selector:     bool,
+    has_has_or_sibling:          bool,
+    has_ancestor_state_selector: bool,
+    has_ancestor_class_selector: bool,
+    has_ancestor_attr_selector:  bool,
+    font_size_animated:          bool,
     collect_tick:         u32,
     environment:          Environment,
     last_time:            f64,
