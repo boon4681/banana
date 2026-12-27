@@ -1,5 +1,6 @@
 package input
 
+import "core:slice"
 import "core:time"
 import "src:core/events"
 import "src:core/node"
@@ -52,17 +53,8 @@ on_mouse_move :: proc(im: ^Input_State, x, y: f32) {
 
     target := hit_test.hit_test(im.root, x, y)
 
-    if target != im.hovered {
-        if im.hovered != nil {
-            ev := events.Mouse_Data{x = x, y = y, mods = im.mods}
-            dispatch(im.hovered, events.MOUSE_LEAVE_EVENT, &ev)
-        }
-        if target != nil {
-            ev := events.Mouse_Data{x = x, y = y, mods = im.mods}
-            dispatch(target, events.MOUSE_ENTER_EVENT, &ev)
-        }
-        im.hovered = target
-    }
+    _hover(im, target)
+    target = im.hovered
 
     ev := events.Mouse_Data{x = x, y = y, mods = im.mods}
     result := dispatch(target, events.MOUSE_MOVE_EVENT, &ev)
@@ -79,9 +71,31 @@ on_mouse_leave :: proc(im: ^Input_State) {
         dispatch(nil, events.MOUSE_LEAVE_EVENT, &ev)
         return
     }
+    _hover(im, nil)
     ev := events.Mouse_Data{x = im.mouse_x, y = im.mouse_y, mods = im.mods}
-    dispatch(im.hovered, events.MOUSE_LEAVE_EVENT, &ev)
-    im.hovered = nil
+    dispatch(nil, events.MOUSE_LEAVE_EVENT, &ev)
+}
+
+@(private = "file")
+_hover :: proc(im: ^Input_State, target: ^Node) {
+    chain := hit_test.ancestor_chain(target)
+    im.hovered = target
+    ev := events.Mouse_Data{x = im.mouse_x, y = im.mouse_y, mods = im.mods}
+    leaving: for {
+        #reverse for n, i in im.entered {
+            if slice.contains(chain, n) do continue
+            ordered_remove(&im.entered, i)
+            dispatch_to_target(n, events.MOUSE_LEAVE_EVENT, &ev)
+            continue leaving
+        }
+        break
+    }
+    for n in chain {
+        if im.hovered != target do return
+        if slice.contains(im.entered[:], n) do continue
+        append(&im.entered, n)
+        dispatch_to_target(n, events.MOUSE_ENTER_EVENT, &ev)
+    }
 }
 
 // button went down, sends "mousedown" and remembers the node for click and focus.
@@ -98,11 +112,11 @@ on_mouse_down :: proc(im: ^Input_State, button: int, mods: events.Mods = {}) {
     result := dispatch(target, events.MOUSE_DOWN_EVENT, &ev)
     down_cancelled := result.cancelled
 
-    if button == AUTOSCROLL_BUTTON && !down_cancelled && im.captured == nil do _autoscroll_begin(im, target)
+    if button == AUTOSCROLL_BUTTON && !down_cancelled && im.captured == nil do _autoscroll_begin(im, im.pressed)
 
-    if button == 0 && !down_cancelled do focus(im, focus_target(target))
+    if button == 0 && !down_cancelled do focus(im, focus_target(im.pressed))
 
-    drag := button == 0 && !down_cancelled && im.captured == nil && press_for_drag(im, target, im.mouse_x, im.mouse_y)
+    drag := button == 0 && !down_cancelled && im.captured == nil && press_for_drag(im, im.pressed, im.mouse_x, im.mouse_y)
     if button == 0 && !down_cancelled && im.captured == nil && !drag {
         selection_begin(im, im.mouse_x, im.mouse_y, time.tick_now())
     }

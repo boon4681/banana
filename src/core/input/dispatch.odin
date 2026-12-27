@@ -67,6 +67,15 @@ dispatch :: proc(target: ^Node, type: string, data: rawptr = nil) -> events.Even
     return s
 }
 
+dispatch_to_target :: proc(target: ^Node, type: string, data: rawptr = nil) -> events.Event_Signal {
+    s := events.signal(type, data)
+    s.target = target
+    s.current_target = target
+    s.phase = .Target
+    _emit(target, &s)
+    return s
+}
+
 @(private = "file")
 _emit :: proc(n: ^Node, s: ^events.Event_Signal) -> bool {
     previous := telemetry.owner_enter(n.telemetry_id)
