@@ -116,7 +116,7 @@ flex_items :: proc(n: ^Node, out: ^[dynamic]^Node) {
 }
 
 @(private = "file", optimization_mode="favor_size")
-visit :: proc(n: ^Node, changed: ^bool, absurd: ^bool) -> Need {
+visit :: proc(n: ^Node, changed: ^bool, absurd: ^bool, allow_unpin: bool) -> Need {
     raw := n.raw
     inner: [2]f32
     in_flow := 0
@@ -156,11 +156,11 @@ visit :: proc(n: ^Node, changed: ^bool, absurd: ^bool) -> Need {
             }
             if YG.NodeStyleGetPositionType(c.raw) == .Absolute {
                 if len(c._internal_children) > 0 && YG.NodeGetHasNewLayout(c.raw) {
-                    visit(c, changed, absurd)
+                    visit(c, changed, absurd, allow_unpin)
                 }
                 continue
             }
-            need := visit(c, changed, absurd)
+            need := visit(c, changed, absurd, allow_unpin)
 
             floor := need.content[main]
             if size, set := points(style_size(c.raw, main, .Size)); set do floor = min(floor, border_box(c.raw, main, size))
@@ -178,11 +178,13 @@ visit :: proc(n: ^Node, changed: ^bool, absurd: ^bool) -> Need {
                     _unpin(c)
                     changed^ = true
                 } else if pinned(c) {
-                    wanted := floor
-                    if YG.NodeStyleGetBoxSizing(c.raw) == .ContentBox do wanted = max(wanted - frame(c.raw, main), 0)
-                    if wanted < c.flex_pin.held - 0.5 {
-                        _unpin(c)
-                        changed^ = true
+                    if allow_unpin {
+                        wanted := floor
+                        if YG.NodeStyleGetBoxSizing(c.raw) == .ContentBox do wanted = max(wanted - frame(c.raw, main), 0)
+                        if wanted < c.flex_pin.held - 0.5 {
+                            _unpin(c)
+                            changed^ = true
+                        }
                     }
                 } else {
                     c->free_flex_pin()
@@ -212,11 +214,13 @@ visit :: proc(n: ^Node, changed: ^bool, absurd: ^bool) -> Need {
     }
 
     out: Need
+    has_mc := in_flow == 0 && n.min_content != nil
+    mc := n.min_content(n) if has_mc else [2]f32{}
     for axis in 0 ..< 2 {
         content := inner[axis] + frame(raw, axis)
         if in_flow == 0 {
-            if n.min_content != nil {
-                content = n.min_content(n)[axis] + frame(raw, axis)
+            if has_mc {
+                content = mc[axis] + frame(raw, axis)
             } else if axis == 1 && YG.NodeHasMeasureFunc(raw) {
                 content = YG.NodeLayoutGetHeight(raw)
             }
@@ -241,8 +245,8 @@ apply_auto_min :: proc(root: ^Node) -> (changed: bool) {
 }
 
 @(private)
-apply_auto_min_checked :: proc(root: ^Node) -> (changed, absurd: bool) {
+apply_auto_min_checked :: proc(root: ^Node, allow_unpin := true) -> (changed, absurd: bool) {
     if root == nil || root.freed || root.raw == nil do return false, false
-    visit(root, &changed, &absurd)
+    visit(root, &changed, &absurd, allow_unpin)
     return
 }

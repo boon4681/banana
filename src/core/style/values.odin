@@ -141,7 +141,7 @@ valid_value :: proc(p: Property, v: Value) -> bool {
         case .Outline_Style: return k == .None || k == .Solid
         case .Justify_Items, .Justify_Self: return k == .Stretch || k == .Flex_Start || k == .Center || k == .Flex_End || (p == .Justify_Self && k == .Auto)
         case .Flex_Direction: return k == .Row || k == .Row_Reverse || k == .Column || k == .Column_Reverse
-        case .Flex_Wrap: return k == .No_Wrap || k == .Wrap || k == .Wrap_Reverse
+        case .Flex_Wrap: return k == .Auto || k == .No_Wrap || k == .Wrap || k == .Wrap_Reverse
         case .Justify_Content: return k == .Flex_Start || k == .Flex_End || k == .Center || k == .Space_Between || k == .Space_Around || k == .Space_Evenly
         case .Align_Items, .Align_Self: return k == .Flex_Start || k == .Flex_End || k == .Center || k == .Stretch || k == .Baseline || (p == .Align_Self && k == .Auto)
         case .Align_Content: return k == .Flex_Start || k == .Flex_End || k == .Center || k == .Stretch || k == .Space_Between || k == .Space_Around || k == .Space_Evenly

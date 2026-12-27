@@ -481,6 +481,7 @@ text_changed :: proc(e: ^Engine, id: Node_Id) {
 
 @(private)
 Rank :: struct { tier: int, spec: Specificity, order: i64, sheet: Sheet_Id, rule, declaration: int }
+
 @(private)
 wins :: proc(a, b: Rank) -> bool {
     if a.tier != b.tier { return a.tier > b.tier }
@@ -490,6 +491,13 @@ wins :: proc(a, b: Rank) -> bool {
     if a.rule != b.rule { return a.rule > b.rule }
     return a.declaration >= b.declaration
 }
+
+@(private)
+used_wrap :: proc(target: ^Record) {
+    if target.pending[.Flex_Wrap].keyword != .Auto { return }
+    target.pending[.Flex_Wrap] = keyword(.No_Wrap if .Display in target.active_props else .Wrap)
+}
+
 // compute target.pending from the winning declarations
 // for a pseudo-element, target is a temporary record and parent is the element it belong to
 @(private = "file")
@@ -541,6 +549,7 @@ compute_values :: proc(e: ^Engine, target, parent: ^Record, winning: ^[Property]
         target.pending[p] = target.pending[.Color]
     }
     used_borders(&target.pending)
+    used_wrap(target)
     // css spec say visible become auto when the other axis isnt visible
     if target.pending[.Overflow_X].keyword == .Visible && target.pending[.Overflow_Y].keyword != .Visible { target.pending[.Overflow_X] = keyword(.Auto) }
     if target.pending[.Overflow_Y].keyword == .Visible && target.pending[.Overflow_X].keyword != .Visible { target.pending[.Overflow_Y] = keyword(.Auto) }
@@ -611,6 +620,8 @@ compute_values_subset :: proc(e: ^Engine, target, parent: ^Record, winning: ^[Pr
     if .Overflow_X in work || .Overflow_Y in work {
         work += {.Overflow_X, .Overflow_Y}
     }
+    if .Display in work { work += {.Flex_Wrap} }
+    wrap_prev := target.pending[.Flex_Wrap]
     for p in work {
         if eval_prop(e, c, target, parent, winning, p) {
             changed += {p}
@@ -637,6 +648,10 @@ compute_values_subset :: proc(e: ^Engine, target, parent: ^Record, winning: ^[Pr
         for bp, bi in b_props {
             if target.pending[bp] != b_prev[bi] { changed += {bp} }
         }
+    }
+    if .Flex_Wrap in work {
+        used_wrap(target)
+        if target.pending[.Flex_Wrap] == wrap_prev { changed -= {.Flex_Wrap} } else { changed += {.Flex_Wrap} }
     }
     if overflow_touched {
         ox_prev, oy_prev := target.pending[.Overflow_X], target.pending[.Overflow_Y]

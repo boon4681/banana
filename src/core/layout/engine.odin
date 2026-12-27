@@ -3,7 +3,7 @@ package layout
 import YG "src:yoga"
 
 import "src:core/common"
-import _ "src:core/scroll"
+import "src:core/scroll"
 import "src:core/node"
 import "src:core/platform"
 import "src:core/redraw"
@@ -132,11 +132,11 @@ update :: proc(root: ^Node, avail_w, avail_h: f32) {
         release_pins(root, size_changed || scale_changed)
         common.profile_end(.Release_Pins, pins_start)
         _calculate(root, avail_w, avail_h)
-        for _ in 0 ..< SETTLE_PASSES {
+        for pass in 0 ..< SETTLE_PASSES {
             again := _settle(root)
             absurd := false
             if changed || again {
-                pinned_any, hit_absurd := _auto_min(root)
+                pinned_any, hit_absurd := _auto_min(root, pass == 0)
                 if pinned_any do again = true
                 if hit_absurd do absurd = true
             }
@@ -175,10 +175,15 @@ update :: proc(root: ^Node, avail_w, avail_h: f32) {
 
     scroll_start := common.profile_begin(.Scroll_Update)
     scrolled := false
+    clamped_holders := make([dynamic]^Node, 0, 4, context.temp_allocator)
     for n in nodes^ {
         port := n.scroll
         if port == nil || n.freed do continue
+        holder := port.inner if port.inner != nil else n
+        hport := holder.scroll if holder.scroll != nil else port
+        before := hport.offset
         if port.update != nil do port.update(n, changed)
+        if hport.offset != before do append(&clamped_holders, holder)
         if port.offset != port.applied do scrolled = true
     }
     if scrolled {
@@ -206,6 +211,12 @@ update :: proc(root: ^Node, avail_w, avail_h: f32) {
     if changed || scrolled || fast_moved || waiting do root->settle_damage()
     redraw.end_epoch()
     common.profile_end(.Settle_Damage, damage_start)
+
+    for holder in clamped_holders {
+        if !holder.freed && holder.scroll != nil {
+            scroll.notify_moved(holder)
+        }
+    }
 }
 
 @(private = "file")
@@ -224,10 +235,10 @@ _settle :: proc(root: ^Node) -> bool {
 }
 
 @(private = "file")
-_auto_min :: proc(root: ^Node) -> (bool, bool) {
+_auto_min :: proc(root: ^Node, allow_unpin := true) -> (bool, bool) {
     start := common.profile_begin(.Auto_Min_Size)
     defer common.profile_end(.Auto_Min_Size, start)
-    return apply_auto_min_checked(root)
+    return apply_auto_min_checked(root, allow_unpin)
 }
 
 @(private)
