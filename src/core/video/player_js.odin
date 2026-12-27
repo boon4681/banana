@@ -65,6 +65,7 @@ player_is_paused :: proc(p: ^Player) -> bool {
 
 player_seek :: proc(p: ^Player, seconds: f64) {
     polyfill.web_video_seek(p.id, max(seconds, 0))
+    if !p.paused do polyfill.web_video_play(p.id)
 }
 
 player_time :: proc(p: ^Player) -> f64 {

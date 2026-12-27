@@ -5,6 +5,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import "src:core/audio"
+import "src:core/asset"
 
 @(private="file")
 SLOT_COUNT :: 5
@@ -79,7 +80,7 @@ player_open :: proc(source: Source, output: Output, device: rawptr = nil, wake: 
     p.device = device if output == .Texture else nil
     switch s in source {
     case string:
-        p.source = clone_string(s)
+        p.source = asset.resolve(s)
     case []u8:
         p.source = clone_bytes(s)
     }
@@ -427,13 +428,6 @@ _push_audio :: proc(p: ^Player, packet: Packet, generation: u64, drop_before: f6
         }
         sync.mutex_unlock(&p.mutex)
     }
-}
-
-@(private="file")
-clone_string :: proc(s: string) -> string {
-    out := make([]u8, len(s))
-    copy(out, s)
-    return string(out)
 }
 
 @(private="file")
