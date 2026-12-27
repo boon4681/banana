@@ -67,6 +67,9 @@ RADIUS_LG        :: f32(6)
 @(private = "file")
 ICON_PICKER_SVG :: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-square-dashed-mouse-pointer"><path d="M12.034 12.681a.498.498 0 0 1 .647-.647l9 3.5a.5.5 0 0 1-.033.943l-3.444 1.068a1 1 0 0 0-.66.66l-1.067 3.443a.5.5 0 0 1-.943.033z"></path><path d="M5 3a2 2 0 0 0-2 2"></path><path d="M19 3a2 2 0 0 1 2 2"></path><path d="M5 21a2 2 0 0 1-2-2"></path><path d="M9 3h1"></path><path d="M9 21h2"></path><path d="M14 3h1"></path><path d="M3 9v1"></path><path d="M21 9v2"></path><path d="M3 14v1"></path></svg>`
 
+@(private = "file")
+ICON_PIN_SVG :: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>`
+
 Label :: struct {
     root: ^node.Node,
     text: ^text_node.Text_Node,
@@ -202,6 +205,7 @@ _ring :: proc(p: painter.Painter, outer, inner: common.Rect, color: Color) {
 
 Icon_Kind :: enum {
     Picker,
+    Pin,
     Chevron,
     Swatch,
 }
@@ -223,6 +227,8 @@ icon :: proc(kind: Icon_Kind, size: f32, color: Color) -> ^Icon {
     n.color = color
     if kind == .Picker {
         n.svg_doc, _ = svg.parse(ICON_PICKER_SVG)
+    } else if kind == .Pin {
+        n.svg_doc, _ = svg.parse(ICON_PIN_SVG)
     }
     n.draw = transmute(proc(self: ^node.BaseNode))_icon_draw
     n.on_free = transmute(proc(self: ^node.BaseNode))_icon_free
@@ -242,7 +248,7 @@ _icon_draw :: proc(self: ^Icon) {
     p := painter.get()
     r := self.rect
     switch self.kind {
-    case .Picker:
+    case .Picker, .Pin:
         svg.draw_cached(&self.svg_doc, p, &self.svg_cache, r, true, self.color)
     case .Chevron:
         _draw_chevron(p, r, self.color, self.open)

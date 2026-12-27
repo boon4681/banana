@@ -43,6 +43,9 @@ Panel :: struct {
 
     pick_button: ^box.Box,
     pick_icon:   ^Icon,
+    pin_button:  ^box.Box,
+    pin_icon:    ^Icon,
+    pinned:      bool,
     title:       Label,
     stats:       Label,
     crumb_bar:   ^box.Box,
@@ -287,6 +290,19 @@ _build :: proc(p: ^Panel) {
     p.search_info = label("", TEXT_FAINT, FONT_SIZE)
     p.search_divider = divider(true)
     bar->add(p.pick_button, divider(true), p.tab_elements, p.tab_perf, p.tab_memory, p.search_divider, p.search, p.search_info.root, spacer(), p.stats.root)
+    when ODIN_OS != .JS {
+        p.pin_button = box.New({radius = RADIUS_MD}, "pin")
+        p.pin_button->style()->
+            set_width(24)->
+            set_height(24)->
+            set_flex_shrink(0)->
+            set_align_content(.Center)->
+            set_justify_content(.Center)
+        p.pin_icon = icon(.Pin, 14, TEXT_DIM)
+        p.pin_button->add(p.pin_icon)
+        p.pin_button->on(events.MOUSE_DOWN_EVENT, _pin_down)
+        bar->add(divider(true), p.pin_button)
+    }
 
     p.win->on(events.KEY_DOWN_EVENT, _panel_key, true)
 
@@ -632,6 +648,18 @@ _sync_toolbar :: proc(p: ^Panel) {
     p.pick_button->style().background = bg
     p.pick_icon.color = TEXT if picking else (TEXT_DIM if !hover else TEXT)
 
+    if p.pin_button != nil {
+        pin_hover := common.rect_intersect(p.pin_button.rect, p.win.input.mouse_x, p.win.input.mouse_y)
+        pin_bg := Color{0, 0, 0, 0}
+        if p.pinned {
+            pin_bg = BTN_ON
+        } else if pin_hover {
+            pin_bg = BTN_HOVER
+        }
+        p.pin_button->style().background = pin_bg
+        p.pin_icon.color = TEXT if (p.pinned || pin_hover) else TEXT_DIM
+    }
+
     fps := transmute(f32)intrinsics.atomic_load(&insp.fps_bits)
     count := intrinsics.atomic_load(&insp.node_count)
     label_set(p.stats, fmt.tprintf("%d nodes  |  app %.0f fps", count, fps))
@@ -688,5 +716,14 @@ _pick_down :: proc(s: ^events.Event_Signal) {
     now := intrinsics.atomic_load(&p.insp.pick_mode)
     intrinsics.atomic_store(&p.insp.pick_mode, 0 if now == 1 else 1)
     if now == 1 do intrinsics.atomic_store(&p.insp.hover_id, Node_Id(0))
+    events.stop_propagation(s)
+}
+
+@(private = "file")
+_pin_down :: proc(s: ^events.Event_Signal) {
+    p := _panel
+    if p == nil do return
+    p.pinned = !p.pinned
+    platform.set_always_on_top(p.win, p.pinned)
     events.stop_propagation(s)
 }
