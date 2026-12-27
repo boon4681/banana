@@ -134,12 +134,14 @@ handle :: proc(w: ^Window, ev: EVENT) {
     case MOUSE_LEFT:
         input.on_mouse_leave(&w.input)
     case MOUSE_BUTTON:
+        w.input.mouse_x, w.input.mouse_y = e.x, e.y
         if e.action == PRESS {
             input.on_mouse_down(&w.input, e.button, e.mods)
         } else if e.action == RELEASE {
             input.on_mouse_up(&w.input, e.button)
         }
     case MOUSE_WHEEL:
+        w.input.mouse_x, w.input.mouse_y = e.x, e.y
         input.on_wheel(&w.input, e.dx, e.dy)
     case KEY:
         if e.action == PRESS || e.action == REPEAT {
@@ -424,6 +426,18 @@ is_fullscreen :: proc(w: ^Window) -> bool {
     return PLATFORM.is_fullscreen()
 }
 
+set_always_on_top :: proc(w: ^Window, on_top: bool) {
+    if w == nil do return
+    PLATFORM.set_active_state(w.platform_state)
+    PLATFORM.set_always_on_top(on_top)
+}
+
+is_always_on_top :: proc(w: ^Window) -> bool {
+    if w == nil do return false
+    PLATFORM.set_active_state(w.platform_state)
+    return PLATFORM.is_always_on_top()
+}
+
 hide :: proc(w: ^Window) {
     if w == nil do return
     PLATFORM.set_active_state(w.platform_state)
@@ -463,6 +477,7 @@ free :: proc(w: ^Window) {
     PLATFORM.free_state(w.platform_state, w.allocator)
     render.RENDERER.free_state(w.renderer_state, w.allocator)
     painter.free_state(w.painter_state, w.allocator)
+    input.destroy(&w.input)
     events.bus_destroy(&w.bus)
     eventloop.destroy(w.loop)
     redraw.destroy(&w.redraw_state)
