@@ -7,7 +7,6 @@ import win32 "core:sys/windows"
 import glfw "vendor:glfw"
 import "src:core/common"
 import "src:core/node"
-import "src:core/events"
 import "src:core/input"
 
 Frame :: struct {
@@ -362,10 +361,7 @@ _hit_test :: proc(hwnd: win32.HWND, lparam: win32.LPARAM) -> win32.LRESULT {
     if _node_contains(_frame.title_bar.close_button, client_x, client_y) do return win32.HTCLIENT
     if _node_contains(_frame.title_bar.caption_node, client_x, client_y) {
         if _secondary_button_down() do return win32.HTCLIENT
-        if w != nil && w.input.hovered != nil {
-            ev := events.Mouse_Data{x = auto_cast x, y = auto_cast y, mods = w.input.mods}
-            input.dispatch(w.input.hovered, events.MOUSE_LEAVE_EVENT, &ev)
-        }
+        if w != nil && w.input.hovered != nil do input.on_mouse_leave(&w.input)
         return win32.HTCAPTION
     }
 

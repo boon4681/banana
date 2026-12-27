@@ -2,8 +2,8 @@
 package platform
 
 import "core:c"
-import "core:os"
 import "core:strings"
+import "src:core/asset"
 import "src:core/render"
 import stbi "vendor:stb/image"
 
@@ -12,8 +12,8 @@ load_image :: proc(w: ^Window, path: string) -> (image: ^render.Image, err: Imag
     if w == nil {
         return nil, .File_Read_Failed
     }
-    encoded, read_err := os.read_entire_file(path, w.allocator)
-    if read_err != nil {
+    encoded, ok := asset.read(path, w.allocator)
+    if !ok {
         return nil, .File_Read_Failed
     }
     defer delete(encoded, w.allocator)

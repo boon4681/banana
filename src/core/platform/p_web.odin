@@ -29,6 +29,7 @@ Web_State :: struct {
     listening: bool,
     clipboard: string,
     cursor:    Maybe(Cursor),
+    held:      bit_set[0..<16; u16], // buttons pressed and not yet released, numbered as the browser does
 }
 
 // id of the canvas the window draws into
@@ -234,6 +235,14 @@ _is_fullscreen :: proc() -> bool {
 }
 
 @(private = "file")
+_set_always_on_top :: proc(on_top: bool) {}
+
+@(private = "file")
+_is_always_on_top :: proc() -> bool {
+    return false
+}
+
+@(private = "file")
 _set_visible :: proc(visible: bool) {
     if !visible do fmt.println("warning: hide is unsupported on this platform and has no effect")
 }
@@ -255,6 +264,7 @@ _set_window_user_ptr :: proc(state: rawptr, ptr: rawptr) {
     js.add_event_listener(s.canvas, .Pointer_Move, ptr, _pointer_callback)
     js.add_event_listener(s.canvas, .Pointer_Down, ptr, _pointer_callback)
     js.add_event_listener(s.canvas, .Pointer_Up, ptr, _pointer_callback)
+    js.add_event_listener(s.canvas, .Pointer_Cancel, ptr, _pointer_callback)
     js.add_event_listener(s.canvas, .Pointer_Leave, ptr, _pointer_callback)
     js.add_event_listener(s.canvas, .Wheel, ptr, _wheel_callback)
     js.add_window_event_listener(.Key_Down, ptr, _key_callback)
@@ -273,6 +283,7 @@ _remove_listeners :: proc(s: ^Web_State) {
     js.remove_event_listener(s.canvas, .Pointer_Move, ptr, _pointer_callback)
     js.remove_event_listener(s.canvas, .Pointer_Down, ptr, _pointer_callback)
     js.remove_event_listener(s.canvas, .Pointer_Up, ptr, _pointer_callback)
+    js.remove_event_listener(s.canvas, .Pointer_Cancel, ptr, _pointer_callback)
     js.remove_event_listener(s.canvas, .Pointer_Leave, ptr, _pointer_callback)
     js.remove_event_listener(s.canvas, .Wheel, ptr, _wheel_callback)
     js.remove_window_event_listener(.Key_Down, ptr, _key_callback)
@@ -296,16 +307,25 @@ _focus_callback :: proc(e: js.Event) {
 _pointer_callback :: proc(e: js.Event) {
     w := cast(^Window)(e.user_data)
     if w == nil do return
-    x, y := f32(e.mouse.offset.x), f32(e.mouse.offset.y)
+    s := cast(^Web_State)(w.platform_state)
+    // A cancel carries no position.
+    x, y := w.input.mouse_x, w.input.mouse_y
+    if e.kind != .Pointer_Cancel do x, y = f32(e.mouse.offset.x), f32(e.mouse.offset.y)
     w.input.mouse_x, w.input.mouse_y = x, y
     #partial switch e.kind {
     case .Pointer_Move:
+        // The release never came, as when a dialog or another window took it.
+        if e.mouse.buttons == {} do _release_held(w, s, e, x, y)
         _push_event(w, MOUSE_MOVED{x = x, y = y})
         // The browser's movement, which keeps its pointer acceleration outside pointer lock.
         if mouse.wanted() do mouse.push(f64(e.mouse.movement.x), f64(e.mouse.movement.y), time.tick_now())
     case .Pointer_Leave:
         _push_event(w, MOUSE_LEFT{})
+    case .Pointer_Cancel:
+        _release_held(w, s, e, x, y)
     case .Pointer_Down:
+        polyfill.capture_pointer(s.canvas, e.mouse.pointer.pointer_id)
+        if e.mouse.button >= 0 && e.mouse.button < 16 do s.held += {int(e.mouse.button)}
         _push_event(w, MOUSE_BUTTON{
             button = _glfw_button(int(e.mouse.button)),
             action = WEB_PRESS,
@@ -314,8 +334,18 @@ _pointer_callback :: proc(e: js.Event) {
             y      = y,
         })
     case .Pointer_Up:
+        if e.mouse.button >= 0 && e.mouse.button < 16 do s.held += {int(e.mouse.button)}
+        _release_held(w, s, e, x, y)
+    }
+}
+
+@(private = "file")
+_release_held :: proc(w: ^Window, s: ^Web_State, e: js.Event, x, y: f32) {
+    held := s.held
+    s.held = {}
+    for button in held {
         _push_event(w, MOUSE_BUTTON{
-            button = _glfw_button(int(e.mouse.button)),
+            button = _glfw_button(button),
             action = WEB_RELEASE,
             mods   = _web_mods(e),
             x      = x,
@@ -589,6 +619,8 @@ PLATFORM_WEB :: Platform_Interface {
     toggle_maximize     = _toggle_maximize,
     set_fullscreen      = _set_fullscreen,
     is_fullscreen       = _is_fullscreen,
+    set_always_on_top   = _set_always_on_top,
+    is_always_on_top    = _is_always_on_top,
     set_visible         = _set_visible,
     is_visible          = _is_visible,
     set_window_user_ptr = _set_window_user_ptr,

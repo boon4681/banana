@@ -64,6 +64,8 @@ Platform_Interface :: struct #all_or_none {
     toggle_maximize:     proc(), // Toggles between maximized and restored.
     set_fullscreen:      proc(fullscreen: bool),
     is_fullscreen:       proc() -> bool,
+    set_always_on_top:   proc(on_top: bool),
+    is_always_on_top:    proc() -> bool,
     set_visible:         proc(visible: bool),
     is_visible:          proc() -> bool,
     set_window_user_ptr: proc(state: rawptr, ptr: rawptr),

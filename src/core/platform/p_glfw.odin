@@ -316,6 +316,18 @@ _set_fullscreen :: proc(fullscreen: bool) {
 }
 
 @(private = "file")
+_set_always_on_top :: proc(on_top: bool) {
+    if _active == nil || _active.handle == nil do return
+    glfw.SetWindowAttrib(_active.handle, glfw.FLOATING, on_top ? 1 : 0)
+}
+
+@(private = "file")
+_is_always_on_top :: proc() -> bool {
+    if _active == nil || _active.handle == nil do return false
+    return glfw.GetWindowAttrib(_active.handle, glfw.FLOATING) != 0
+}
+
+@(private = "file")
 _monitor_under :: proc(handle: glfw.WindowHandle) -> glfw.MonitorHandle {
     x, y := glfw.GetWindowPos(handle)
     w, h := glfw.GetWindowSize(handle)
@@ -657,6 +669,8 @@ PLATFORM_GLFW :: Platform_Interface{
     toggle_maximize     = _toggle_maximize,
     set_fullscreen      = _set_fullscreen,
     is_fullscreen       = _is_fullscreen,
+    set_always_on_top   = _set_always_on_top,
+    is_always_on_top    = _is_always_on_top,
     set_visible         = _set_visible,
     is_visible          = _is_visible,
     set_window_user_ptr = _set_window_user_ptr,
