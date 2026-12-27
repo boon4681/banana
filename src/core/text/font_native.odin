@@ -1,11 +1,11 @@
 #+build !js
 package text;
 
-import "core:os"
+import "src:core/asset"
 
 @(private)
 _native_load_font :: proc(set: ^Font_Set, path: string) {
-    if data, err := os.read_entire_file_from_path(path, context.allocator); err == nil {
+    if data, ok := asset.read(path, context.allocator); ok {
         _set_register_owned(set, data)
     }
 }

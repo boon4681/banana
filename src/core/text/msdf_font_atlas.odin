@@ -1,5 +1,7 @@
 package text
 
+import "src:core/asset"
+
 MSDF_FONT_ATLAS_MAGIC   :: u32(0x42414E41) // "BANA" in file byte order
 MSDF_FONT_ATLAS_VERSION :: u32(1)
 
@@ -142,6 +144,12 @@ msdf_font_atlas_encode :: proc(set: ^Font_Set, allocator := context.allocator) -
     for entry in glyphs do _append_glyph(&out, entry)
     append(&out, .._msdf_pixels)
     return out[:], .None
+}
+
+load_font_from_msdf_atlas :: proc(set: ^Font_Set, path: string) -> MSDF_Font_Atlas_Error {
+    data, ok := asset.read(path, context.temp_allocator)
+    if !ok do return .Invalid
+    return load_font_from_msdf_atlas_data(set, data)
 }
 
 // Loads source faces and prebuilt MSDF records into `set`.
