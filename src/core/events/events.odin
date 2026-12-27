@@ -11,6 +11,7 @@ MOUSE_DOWN_EVENT           :: "mousedown"
 MOUSE_UP_EVENT             :: "mouseup"
 MOUSE_CLICK_EVENT          :: "click"
 MOUSE_WHEEL_EVENT          :: "wheel"
+SCROLL_EVENT               :: "scroll"
 
 KEY_DOWN_EVENT             :: "keydown"
 KEY_UP_EVENT               :: "keyup"
@@ -80,6 +81,11 @@ Wheel_Data :: struct {
     mods:    Mods,
 }
 
+Scroll_Data :: struct {
+    x: f32,
+    y: f32,
+}
+
 Window_Resize_Data :: struct {
     width:  int,
     height: int,
@@ -126,6 +132,11 @@ Tray_Event :: struct {
 Wheel_Event :: struct {
     using base:    ^Event_Signal,
     using payload: ^Wheel_Data,
+}
+
+Scroll_Event :: struct {
+    using base:    ^Event_Signal,
+    using payload: ^Scroll_Data,
 }
 
 Window_Resize_Event :: struct {

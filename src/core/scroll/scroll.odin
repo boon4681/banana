@@ -187,8 +187,22 @@ to :: proc(n: ^Node, x, y: f32) -> (moved: bool) {
     before := holder.scroll.offset
     holder.scroll.move(holder, x, y)
     moved = holder.scroll.offset != before
-    if moved do holder->damage()
+    if moved do _moved(holder)
     return
+}
+
+@(private)
+_moved :: proc(holder: ^Node) {
+    holder->damage()
+    target := holder
+    if outer := holder.parent; outer != nil && outer.scroll != nil && outer.scroll.inner == holder do target = outer
+    at := events.Scroll_Data{holder.scroll.offset.x, holder.scroll.offset.y}
+    input.dispatch_to_target(target, events.SCROLL_EVENT, &at)
+}
+
+notify_moved :: proc(holder: ^Node) {
+    if holder == nil || holder.scroll == nil || holder.freed do return
+    _moved(holder)
 }
 
 by :: proc(n: ^Node, dx, dy: f32) -> (moved: bool) {
@@ -254,8 +268,9 @@ into_view :: proc(target: ^Node) {
 on_key :: proc(sig: ^events.Event_Signal) {
     n := cast(^Node)sig.current_target
     e := cast(^events.Key_Data)sig.data
-    if n == nil || n.scroll == nil || sig.cancelled do return
-    port := n.scroll
+    holder := _holder(n)
+    if holder == nil || holder.scroll == nil || sig.cancelled do return
+    port := holder.scroll
     // A text field moves its caret with the arrows, Home, End and Space.
     typing := false
     if target := cast(^Node)sig.target; target != nil do typing = target.text_entry
@@ -397,7 +412,7 @@ _draw :: proc(n: ^Node) {
 on_wheel :: proc(sig: ^events.Event_Signal) {
     n := cast(^Node)sig.current_target
     e := cast(^events.Wheel_Data)sig.data
-    if n == nil || n.scroll == nil do return
+    if n == nil || n.scroll == nil || sig.cancelled do return
     view := n.scroll.viewport
     raw := [2]f32{e.delta_x, e.delta_y}
     if .Shift in e.mods && raw.x == 0 do raw = {raw.y, 0}

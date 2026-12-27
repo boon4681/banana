@@ -131,17 +131,19 @@ smooth_by :: proc(n: ^Node, dx, dy: f32) -> (moved: bool) {
 @(private)
 _animate :: proc(now: time.Tick) {
     for i := len(_smooth) - 1; i >= 0; i -= 1 {
+        if i >= len(_smooth) do continue
         entry := _smooth[i]
         holder := entry.holder
         t := clamp(f32(time.duration_seconds(time.tick_diff(entry.start, now))) / SMOOTH_SECONDS, 0, 1)
         at := entry.target if t >= 1 else _hermite_pos(entry.from, entry.target, entry.vel, t)
         before := holder.scroll.offset
         holder.scroll.move(holder, at.x, at.y)
-        if holder.scroll.offset != before do holder->damage()
+        moved := holder.scroll.offset != before
         if t >= 1 {
             unordered_remove(&_smooth, i)
             holder->remove_hook(.Before_Free, _smooth_freed)
         }
+        if moved do _moved(holder)
     }
 }
 
