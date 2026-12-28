@@ -50,6 +50,7 @@ Platform_Interface :: struct #all_or_none {
     refresh_rate:        proc() -> int, // get refresh_rate of the primary display; 0 when unknown
     poll_size:           proc() -> (w, h: int),
     content_scale:       proc() -> f32, // browser devicePixelRatio equivalent
+    client_to_screen:    proc(place: [2]f32) -> (at: [2]i32, ok: bool),
     request_close:       proc(),
     cancel_close:        proc(),
     set_title:           proc(title: string),

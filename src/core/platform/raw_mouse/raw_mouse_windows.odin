@@ -1,5 +1,5 @@
 #+build windows
-package platform
+package raw_mouse
 
 import "base:runtime"
 import "core:time"
@@ -15,9 +15,8 @@ MOUSE_MOVE_ABSOLUTE :: 0x01
 @(private = "file")
 MOUSE_VIRTUAL_DESKTOP :: 0x02
 
-// Raw input goes to a message-only window of this thread, not to the GLFW
-// window: GLFW drops WM_INPUT unless its own cursor is disabled, and the
-// queue is shared, so its pump still hands these messages to us.
+// Raw input goes to a message-only window of this thread
+// not to the GLFW
 @(private = "file", thread_local)
 _raw: struct {
     hwnd:       win32.HWND,
@@ -29,7 +28,7 @@ _raw: struct {
 
 // No RIDEV_INPUTSINK: input arrives only while one of our windows has focus.
 @(private)
-_raw_mouse_sync :: proc() {
+sync :: proc() {
     want := mouse.wanted()
     if want == _raw.registered do return
     if want && _raw.hwnd == nil do _raw.hwnd = _raw_window()
@@ -48,7 +47,7 @@ _raw_mouse_sync :: proc() {
 // Takes what queued since the last pump in one batch, so the pump that
 // follows has no WM_INPUT left to dispatch one by one.
 @(private)
-_raw_mouse_read :: proc() {
+read :: proc() {
     if !_raw.registered do return
     buffer: [64]win32.RAWINPUT
     now := time.tick_now()
@@ -58,14 +57,14 @@ _raw_mouse_read :: proc() {
         if count == 0 || count == ~win32.UINT(0) do break
         block := &buffer[0]
         for _ in 0 ..< count {
-            _raw_mouse_push(block, now)
+            _push(block, now)
             block = win32.NEXTRAWINPUTBLOCK(block)
         }
     }
 }
 
 @(private = "file")
-_raw_mouse_push :: proc(input: ^win32.RAWINPUT, at: time.Tick) {
+_push :: proc(input: ^win32.RAWINPUT, at: time.Tick) {
     if input.header.dwType != RIM_TYPEMOUSE do return
     m := &input.data.mouse
     if m.usFlags & MOUSE_MOVE_ABSOLUTE == 0 {
@@ -113,9 +112,13 @@ _raw_proc :: proc "system" (
         context = runtime.default_context()
         input: win32.RAWINPUT
         size := win32.UINT(size_of(input))
-        read := win32.GetRawInputData(win32.HRAWINPUT(lparam), win32.RID_INPUT, &input, &size, size_of(win32.RAWINPUTHEADER))
-        if read != ~win32.UINT(0) && read > 0 do _raw_mouse_push(&input, time.tick_now())
+        got := win32.GetRawInputData(win32.HRAWINPUT(lparam), win32.RID_INPUT, &input, &size, size_of(win32.RAWINPUTHEADER))
+        if got != ~win32.UINT(0) && got > 0 do _push(&input, time.tick_now())
     }
     return win32.DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
+RAW_MOUSE :: Raw_Mouse_Interface {
+    sync,
+    read,
+}

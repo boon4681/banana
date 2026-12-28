@@ -64,6 +64,9 @@ Mouse_Data :: struct {
     y:      f32,
     button: int, // 0 = left, 1 = right, 2 = middle
     mods:   Mods,
+    // "mousemove" and "mouseup": where the mouse passed since the event before.
+    // valid when the event is handled.
+    path:   [][2]f32,
 }
 
 // "tray:click", "tray:menu"

@@ -8,6 +8,8 @@ import "src:core/node"
 import "src:core/painter"
 import "src:core/input"
 import "src:core/input/mouse"
+import "src:core/platform/mouse_path"
+import "src:core/platform/raw_mouse"
 import "src:core/hit_test"
 import "src:core/events"
 import "src:core/redraw"
@@ -52,6 +54,9 @@ Window :: struct {
     input:          input.Input_State,
     queue:          [dynamic]EVENT,
 
+    queued_moves: [dynamic][2]f32,
+    mouse_path:   mouse_path.State,
+
     redraw_state:   redraw.State,
     frame_interval: time.Duration,
     tick_at:        time.Tick,
@@ -70,6 +75,7 @@ New :: proc(opts: Init_Options = DEFAULT_OPTIONS) -> ^Window {
     w.height = opts.height
     w.scale = 1
     w.queue = make([dynamic]EVENT)
+    w.queued_moves = make([dynamic][2]f32)
     w.images = make([dynamic]^render.Image, w.allocator)
     events.bus_init(&w.bus)
     w.loop = eventloop.create(w.allocator)
@@ -94,7 +100,7 @@ New :: proc(opts: Init_Options = DEFAULT_OPTIONS) -> ^Window {
             vsync        = opts.vsync,
             msaa_samples = max(opts.msaa_samples, 0),
             transparent  = opts.transparent,
-            retained = opts.frame_mode == .On_Demand || opts.msaa_samples > 1,
+            retained     = opts.frame_mode == .On_Demand || opts.msaa_samples > 1,
         },
         context.allocator,
     )
@@ -127,18 +133,20 @@ _push_event :: proc(w: ^Window, ev: EVENT) {
     if w != nil do append(&w.queue, ev)
 }
 
-handle :: proc(w: ^Window, ev: EVENT) {
+handle :: proc(w: ^Window, ev: EVENT, queued: [][2]f32 = nil) {
     #partial switch e in ev {
     case MOUSE_MOVED:
-        input.on_mouse_move(&w.input, e.x, e.y)
+        input.on_mouse_move(&w.input, e.x, e.y, _mouse_path_to(w, {e.x, e.y}, queued))
     case MOUSE_LEFT:
+        if w.input.pressed == nil do mouse_path.forget(&w.mouse_path)
         input.on_mouse_leave(&w.input)
     case MOUSE_BUTTON:
         w.input.mouse_x, w.input.mouse_y = e.x, e.y
         if e.action == PRESS {
+            _mouse_start_path(w, {e.x, e.y})
             input.on_mouse_down(&w.input, e.button, e.mods)
         } else if e.action == RELEASE {
-            input.on_mouse_up(&w.input, e.button)
+            input.on_mouse_up(&w.input, e.button, _mouse_path_to(w, {e.x, e.y}))
         }
     case MOUSE_WHEEL:
         w.input.mouse_x, w.input.mouse_y = e.x, e.y
@@ -181,18 +189,49 @@ update :: proc(w: ^Window) -> bool {
     input.scroll_tick(&w.input, time.tick_now())
     dispatch_start := common.profile_begin(.Dispatch)
     for ev, i in w.queue {
-        if _, is_move := ev.(MOUSE_MOVED); is_move && i + 1 < len(w.queue) {
-            if _, next_is_move := w.queue[i + 1].(MOUSE_MOVED); next_is_move do continue
+        if move, is_move := ev.(MOUSE_MOVED); is_move && _mouse_move_follows(w.queue[i + 1:]) {
+            append(&w.queued_moves, [2]f32{move.x, move.y})
+            continue
         }
-        handle(w, ev)
+        handle(w, ev, w.queued_moves[:])
+        clear(&w.queued_moves)
     }
     clear(&w.queue)
     input.drag_tick(&w.input, time.tick_now())
-    _raw_mouse_sync()
+    raw_mouse.RAW_MOUSE.sync()
     mouse.publish()
     sync_click_through(w)
     common.profile_end(.Dispatch, dispatch_start)
     return true
+}
+
+@(private = "file")
+_mouse_moves_to :: proc(w: ^Window, place: [2]f32, buffer: []mouse_path.Move) -> []mouse_path.Move {
+    if w.platform_state == nil do return nil
+    PLATFORM.set_active_state(w.platform_state)
+    at, ok := PLATFORM.client_to_screen(place * w.scale)
+    if !ok do return nil
+    return mouse_path.moves_to(at, buffer)
+}
+
+@(private = "file")
+_mouse_start_path :: proc(w: ^Window, place: [2]f32) {
+    buffer: [mouse_path.REMEMBERED]mouse_path.Move
+    mouse_path.start(&w.mouse_path, _mouse_moves_to(w, place, buffer[:]))
+}
+
+@(private = "file")
+_mouse_path_to :: proc(w: ^Window, place: [2]f32, queued: [][2]f32 = nil) -> [][2]f32 {
+    buffer: [mouse_path.REMEMBERED]mouse_path.Move
+    moves := _mouse_moves_to(w, place, buffer[:])
+    return mouse_path.take(&w.mouse_path, moves, place, w.scale, queued)
+}
+
+@(private = "file")
+_mouse_move_follows :: proc(rest: []EVENT) -> bool {
+    if len(rest) == 0 do return false
+    _, is_move := rest[0].(MOUSE_MOVED)
+    return is_move
 }
 
 @(private = "file")
@@ -473,6 +512,7 @@ free :: proc(w: ^Window) {
     PLATFORM.set_active_state(w.platform_state)
     PLATFORM.shutdown()
     delete(w.queue)
+    delete(w.queued_moves)
     delete(w.images)
     PLATFORM.free_state(w.platform_state, w.allocator)
     render.RENDERER.free_state(w.renderer_state, w.allocator)

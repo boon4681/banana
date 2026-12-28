@@ -4,10 +4,12 @@ package platform
 import "base:intrinsics"
 import "base:runtime"
 import "core:c"
+import "core:math"
 import "core:strings"
 import "src:core/common"
 import "src:core/render"
 import "src:core/events"
+import "src:core/platform/raw_mouse"
 import "src:core/platform/wheel"
 import glfw "vendor:glfw"
 
@@ -154,13 +156,13 @@ _should_close :: proc() -> bool {
 
 @(private = "file")
 _poll_events :: proc() {
-    _raw_mouse_read()
+    raw_mouse.RAW_MOUSE.read()
     glfw.PollEvents()
 }
 
 @(private = "file")
 _wait_events :: proc(seconds: f64) {
-    _raw_mouse_read()
+    raw_mouse.RAW_MOUSE.read()
     if seconds <= 0 {
         glfw.PollEvents()
         return
@@ -186,6 +188,18 @@ _poll_size :: proc() -> (int, int) {
 _content_scale :: proc() -> f32 {
     sx, _ := glfw.GetWindowContentScale(_active.handle)
     return sx > 0 ? sx : 1
+}
+
+@(private = "file")
+_client_to_screen :: proc(place: [2]f32) -> (at: [2]i32, ok: bool) {
+    if _active == nil || _active.handle == nil do panic("window glfw: client_to_screen needs an active window")
+    when ODIN_OS == .Windows {
+        if glfw.GetWindowAttrib(_active.handle, glfw.VISIBLE) == 0 do return
+        x, y := glfw.GetWindowPos(_active.handle)
+        return {x + i32(math.round(place.x)), y + i32(math.round(place.y))}, true
+    } else {
+        return
+    }
 }
 
 @(private = "file")
@@ -655,6 +669,7 @@ PLATFORM_GLFW :: Platform_Interface{
     refresh_rate        = _refresh_rate,
     poll_size           = _poll_size,
     content_scale       = _content_scale,
+    client_to_screen    = _client_to_screen,
     request_close       = _request_close,
     cancel_close        = _cancel_close,
     set_title           = _set_title,

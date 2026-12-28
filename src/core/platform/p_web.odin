@@ -150,6 +150,11 @@ _content_scale :: proc() -> f32 {
 }
 
 @(private = "file")
+_client_to_screen :: proc(place: [2]f32) -> (at: [2]i32, ok: bool) {
+    return
+}
+
+@(private = "file")
 _request_close :: proc() {
     if _active != nil do _active.closed = true
 }
@@ -605,6 +610,7 @@ PLATFORM_WEB :: Platform_Interface {
     refresh_rate        = _refresh_rate,
     poll_size           = _poll_size,
     content_scale       = _content_scale,
+    client_to_screen    = _client_to_screen,
     request_close       = _request_close,
     cancel_close        = _cancel_close,
     set_title           = _set_title,

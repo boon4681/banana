@@ -38,7 +38,8 @@ captured_node :: proc(im: ^Input_State) -> ^Node {
 
 // move the pointer, fires enter and leave when hover changes and sends "mousemove".
 // while captured only the capturing node gets the move and hover stays as it was.
-on_mouse_move :: proc(im: ^Input_State, x, y: f32) {
+// `path` is where the mouse passed on its way there, handed on with the event.
+on_mouse_move :: proc(im: ^Input_State, x, y: f32, path: [][2]f32 = nil) {
     _active_input_state = im
     im.mouse_x = x
     im.mouse_y = y
@@ -46,7 +47,7 @@ on_mouse_move :: proc(im: ^Input_State, x, y: f32) {
     if move_for_drag(im, x, y) do return
 
     if im.captured != nil {
-        ev := events.Mouse_Data{x = x, y = y, mods = im.mods}
+        ev := events.Mouse_Data{x = x, y = y, mods = im.mods, path = path}
         dispatch(im.captured, events.MOUSE_MOVE_EVENT, &ev)
         return
     }
@@ -56,7 +57,7 @@ on_mouse_move :: proc(im: ^Input_State, x, y: f32) {
     _hover(im, target)
     target = im.hovered
 
-    ev := events.Mouse_Data{x = x, y = y, mods = im.mods}
+    ev := events.Mouse_Data{x = x, y = y, mods = im.mods, path = path}
     result := dispatch(target, events.MOUSE_MOVE_EVENT, &ev)
     move_cancelled := result.cancelled
 
@@ -122,7 +123,7 @@ on_mouse_down :: proc(im: ^Input_State, button: int, mods: events.Mods = {}) {
     }
 }
 
-on_mouse_up :: proc(im: ^Input_State, button: int) {
+on_mouse_up :: proc(im: ^Input_State, button: int, path: [][2]f32 = nil) {
     _active_input_state = im
     if _autoscroll_release(im, button) {
         im.pressed = nil
@@ -140,7 +141,7 @@ on_mouse_up :: proc(im: ^Input_State, button: int) {
     captured := im.captured
     target := captured
     if target == nil do target = hit_test.hit_test(im.root, im.mouse_x, im.mouse_y)
-    ev := events.Mouse_Data{x = im.mouse_x, y = im.mouse_y, button = button, mods = im.mods}
+    ev := events.Mouse_Data{x = im.mouse_x, y = im.mouse_y, button = button, mods = im.mods, path = path}
     dispatch(target, events.MOUSE_UP_EVENT, &ev)
 
     click_target := target if captured != nil else _common_ancestor(im.pressed, target)
