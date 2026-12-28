@@ -1,7 +1,7 @@
 import { execSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 
@@ -15,6 +15,8 @@ const libs = [
     { build: "build-tracy.zig", dir: "tracy", name: "tracy", cpp: true, wasm: false, out: "./libc/.build/tracy" },
     { build: "build-gifstream.zig", dir: "patches/std/image", name: "gifstream", cpp: false, out: "./libc/.build/gifstream" },
     { build: "build-webp.zig", dir: "webp", name: "webp", cpp: false, out: "./libc/.build/webp" },
+    { build: "build-dav1d.zig", dir: "av1", name: "dav1d", cpp: false, wasm: false, out: "./libc/.build/dav1d" },
+    { build: "build-av1.zig", dir: "av1", name: "av1", cpp: false, wasm: false, out: "./libc/.build/av1" },
 ]
 
 for (const lib of libs) {
@@ -43,6 +45,19 @@ for (const lib of libs) {
     if (lib.cpp) {
         stripAutolink(`./src/${lib.dir}/libc/windows/${lib.name}.lib`, "/DEFAULTLIB:libc++.lib")
     }
+}
+
+buildMiniaudio()
+
+function buildMiniaudio() {
+    if (process.platform === "win32") return
+    const odinRoot = execSync("odin root").toString().trim()
+    if (existsSync(join(odinRoot, "vendor/miniaudio/lib/miniaudio.a"))) return
+    console.log("building odin vendor:miniaudio")
+    execSync(`sh "${join(odinRoot, "vendor/miniaudio/src/build_miniaudio.sh")}"`, {
+        env: { ...process.env, CC: "zig cc", AR: "zig ar", ODIN_ROOT: odinRoot },
+        stdio: "inherit",
+    })
 }
 
 function stripAutolink(libPath, directive) {
