@@ -117,7 +117,6 @@ New :: proc(style: Scroll_Area_Style = {}, key: Maybe(string) = nil) -> ^Scroll_
     n.content.scroll = &n._port
     n._own_port.inner = n.content
     n._port.move = scroll.move_clamped
-    n.content->on(events.KEY_DOWN_EVENT, scroll.on_key)
     n.content->on(events.FOCUS_EVENT, scroll.on_focus)
     n.content->style()->
         set_flex_direction(.Column)->
@@ -148,6 +147,7 @@ New :: proc(style: Scroll_Area_Style = {}, key: Maybe(string) = nil) -> ^Scroll_
     n.on_free = transmute(proc(self: ^Node))_free
 
     n->on(events.MOUSE_WHEEL_EVENT, scroll.on_wheel)
+    n->on(events.KEY_DOWN_EVENT, scroll.on_key)
     n._v_track->on(events.MOUSE_DOWN_EVENT, _on_track_down)
     n._h_track->on(events.MOUSE_DOWN_EVENT, _on_track_down)
     n._v_thumb->on(events.MOUSE_DOWN_EVENT, _on_thumb_down)

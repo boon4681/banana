@@ -3,6 +3,7 @@ package img
 import "core:slice"
 import "core:strings"
 import "core:time"
+import "src:core/asset"
 import "src:core/common"
 import "src:core/layout"
 import "src:core/node"
@@ -70,7 +71,8 @@ _Img_Data :: struct {
     src:           string,
     pending_bytes: []u8, // encoded bytes stashed when set before the node has a window
     kind:          _Kind,
-    pending: bool, // src set but not decoded yet
+    pending: bool, // src set but not requested yet
+    request: asset.Request, // the file of src
     err:     Error,
 
     window: ^platform.Window,       // window the raster frames belong to
@@ -304,13 +306,29 @@ _awake :: proc(n: ^Img_Node) {
         return
     }
 
-    encoded, ok := _read_source(d.src)
-    if !ok {
+    asset.begin(&d.request, d.src, _wake, n)
+    _finish_request(n)
+}
+
+// The node, not its window: the node can be moved while the file loads, and it
+// cancels the request when freed.
+@(private="file")
+_wake :: proc(user: rawptr) {
+    if w := layout.get_window(cast(^Img_Node)user); w != nil do platform.request_frame(w)
+}
+
+// The previous image stays until the new one is decoded.
+@(private="file")
+_finish_request :: proc(n: ^Img_Node) {
+    d := _data(n)
+    encoded, state := asset.poll(&d.request)
+    #partial switch state {
+    case .Ready:
+        defer delete(encoded)
+        d.err = _load(n, encoded)
+    case .Failed:
         d.err = .File_Read_Failed
-        return
     }
-    defer delete(encoded)
-    d.err = _load(n, encoded)
 }
 
 // Set source image for this image component
@@ -327,6 +345,7 @@ _set_src_bytes :: proc(n: ^Img_Node, src: []u8) {
 @(private="file")
 _set_src_string :: proc(n: ^Img_Node, src: string) {
     d := _data(n)
+    asset.cancel(&d.request)
     delete(d.src)
     delete(d.pending_bytes)
     d.pending_bytes = nil
@@ -347,6 +366,7 @@ _set_src_string :: proc(n: ^Img_Node, src: string) {
 @(private="file")
 _set_bytes :: proc(n: ^Img_Node, encoded: []u8) -> Error {
     d := _data(n)
+    asset.cancel(&d.request)
     if len(encoded) == 0 {
         delete(d.pending_bytes)
         d.pending_bytes = nil
@@ -392,6 +412,7 @@ _intrinsic :: proc(d: ^_Img_Data) -> (w, h: f32) {
 @(private="file")
 _process :: proc(n: ^Img_Node) {
     d := _data(n)
+    _finish_request(n)
     if d.kind != .Raster || d.paused do return
     if _frame_count(n) < 2 do return
 
@@ -511,6 +532,7 @@ _draw :: proc(n: ^Img_Node) {
 @(private="file")
 _free :: proc(n: ^Img_Node) {
     d := _data(n)
+    asset.cancel(&d.request)
     _release(d)
     delete(d.src)
     delete(d.pending_bytes)

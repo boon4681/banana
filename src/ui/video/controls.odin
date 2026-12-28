@@ -511,6 +511,7 @@ _on_up :: proc(s: ^events.Event_Signal) {
 
 @(private="file")
 _on_key :: proc(s: ^events.Event_Signal) {
+    if s.cancelled do return
     owner := cast(^Node)s.current_target
     n := cast(^Video_Node)owner
     if _is_stage(owner) do n = cast(^Video_Node)owner.data

@@ -3,6 +3,7 @@ package video
 import "core:slice"
 import "core:strings"
 import "core:time"
+import "src:core/asset"
 import "src:core/common"
 import "src:core/layout"
 import "src:core/node"
@@ -92,6 +93,7 @@ _Video_Data :: struct {
     poster_src:     string,
     poster_bytes:   []u8,
     poster_pending: bool,
+    poster_request: asset.Request,
     poster:         ^render.Image,
 
     autoplay: bool,
@@ -252,6 +254,7 @@ _set_bytes :: proc(n: ^Video_Node, encoded: []u8) -> Error {
 @(private="file")
 _set_poster_string :: proc(n: ^Video_Node, src: string) {
     d := _data(n)
+    asset.cancel(&d.poster_request)
     delete(d.poster_src)
     delete(d.poster_bytes)
     d.poster_bytes = nil
@@ -265,6 +268,7 @@ _set_poster_string :: proc(n: ^Video_Node, src: string) {
 @(private="file")
 _set_poster_bytes :: proc(n: ^Video_Node, encoded: []u8) {
     d := _data(n)
+    asset.cancel(&d.poster_request)
     delete(d.poster_src)
     delete(d.poster_bytes)
     d.poster_src = ""
@@ -428,23 +432,42 @@ _close :: proc(n: ^Video_Node) {
 _load_poster :: proc(n: ^Video_Node) {
     d := _data(n)
     if !d.poster_pending do return
+    if layout.get_window(auto_cast(n)) == nil do return
+    d.poster_pending = false
+    if d.poster_bytes != nil {
+        _decode_poster(n, d.poster_bytes)
+        return
+    }
+    asset.begin(&d.poster_request, d.poster_src, _poster_wake, n)
+    _finish_poster_request(n)
+}
+
+// The node, not its window: the node can be moved while the file loads, and it
+// cancels the request when freed.
+@(private="file")
+_poster_wake :: proc(user: rawptr) {
+    if w := layout.get_window(cast(^Video_Node)user); w != nil do platform.request_frame(w)
+}
+
+@(private="file")
+_finish_poster_request :: proc(n: ^Video_Node) {
+    encoded, state := asset.poll(&_data(n).poster_request)
+    if state != .Ready do return
+    defer delete(encoded)
+    _decode_poster(n, encoded)
+}
+
+@(private="file")
+_decode_poster :: proc(n: ^Video_Node, encoded: []u8) {
+    d := _data(n)
     w := layout.get_window(auto_cast(n))
     if w == nil do return
-    d.poster_pending = false
-    encoded := d.poster_bytes
-    owned := false
-    if encoded == nil {
-        data, ok := _read_source(d.poster_src)
-        if !ok do return
-        encoded = data
-        owned = true
-    }
-    defer if owned do delete(encoded)
     image, err := platform.load_image_from_bytes(w, encoded)
     if err != .None do return
     _release_poster(d)
     d.poster = image
     d.window = w
+    n->dirty()
 }
 
 @(private="file")
@@ -464,6 +487,7 @@ _awake :: proc(n: ^Video_Node) {
 _process :: proc(n: ^Video_Node) {
     d := _data(n)
     _controls_process(n)
+    _finish_poster_request(n)
     if d.player == nil do return
 
     if !d.ready && !d.failed {
@@ -664,6 +688,7 @@ _free :: proc(n: ^Video_Node) {
     d := _data(n)
     _controls_free(n)
     _close(n)
+    asset.cancel(&d.poster_request)
     _release_poster(d)
     delete(d.src)
     delete(d.bytes)

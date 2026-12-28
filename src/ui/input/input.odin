@@ -339,7 +339,7 @@ _copy :: proc(d: ^_Data) {
 @(private = "file")
 _on_key_down :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
-    if n.disabled do return
+    if s.cancelled || n.disabled do return
     d := _data(n)
     e := cast(^events.Key_Data)s.data
     if n.type == .File {

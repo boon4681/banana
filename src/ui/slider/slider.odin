@@ -133,6 +133,7 @@ _on_up :: proc(s: ^events.Event_Signal) {
 
 @(private = "file")
 _on_key :: proc(s: ^events.Event_Signal) {
+    if s.cancelled do return
     n := cast(^Slider)s.current_target
     e := cast(^events.Key_Data)s.data
     if s.target != s.current_target || n.disabled do return

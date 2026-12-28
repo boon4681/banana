@@ -298,6 +298,7 @@ _max_scroll_y :: proc(n: ^Textarea, d: ^_Data) -> f32 {
 
 @(private = "file")
 _on_wheel :: proc(s: ^events.Event_Signal) {
+    if s.cancelled do return
     n := _from_signal(s)
     d := _data(n)
     e := cast(^events.Wheel_Data)s.data
@@ -329,7 +330,7 @@ _copy :: proc(d: ^_Data) {
 @(private = "file")
 _on_key_down :: proc(s: ^events.Event_Signal) {
     n := _from_signal(s)
-    if n.disabled do return
+    if s.cancelled || n.disabled do return
     d := _data(n)
     e := cast(^events.Key_Data)s.data
     ctrl := .Ctrl in e.mods || .Super in e.mods

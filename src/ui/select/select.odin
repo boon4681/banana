@@ -135,6 +135,7 @@ _on_click :: proc(s: ^events.Event_Signal) {
 
 @(private = "file")
 _on_key :: proc(s: ^events.Event_Signal) {
+    if s.cancelled do return
     e := cast(^events.Key_Data)s.data
     if s.target != s.current_target || e.repeat do return
     if e.code != .Enter && e.code != .Space && e.code != .Down do return

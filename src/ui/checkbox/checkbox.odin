@@ -91,6 +91,7 @@ _on_click :: proc(s: ^events.Event_Signal) {
 
 @(private = "file")
 _on_key :: proc(s: ^events.Event_Signal) {
+    if s.cancelled do return
     e := cast(^events.Key_Data)s.data
     if s.target != s.current_target || e.repeat || e.code != .Space do return
     _toggle(auto_cast(s.current_target))

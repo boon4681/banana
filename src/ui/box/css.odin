@@ -13,7 +13,7 @@ _init_default :: proc "contextless" () {
     css_defaults = css.sheet()
 
     r := css.rule(&css_defaults, CSS_TAG)
-    r->set_flex_wrap(.Wrap)
+    r->set_flex_wrap(.Auto)
     r->set_align_items(.Flex_Start)
     r->set_align_content(.Flex_Start)
 }

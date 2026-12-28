@@ -279,7 +279,7 @@ _ensure_shaped :: proc(self: ^Text_Node, st: node.Text_Style) {
     _invalidate_layout(d)
 }
 
-@(private = "file")
+@(private = "file", optimization_mode="favor_size")
 _min_content :: proc(self: ^Text_Node) -> (size: [2]f32) {
     d, st, lines, ok := _ensure_current(self, true)
     if st.font == nil || st.font_size <= 0 do return
