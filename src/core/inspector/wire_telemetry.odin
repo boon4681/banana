@@ -114,6 +114,23 @@ wire_encode_telemetry_tables :: proc(out: ^[dynamic]byte) {
         _put(out, key)
         _put(out, value)
     }
+
+    bad := make([dynamic]telemetry.Bad_Free, context.temp_allocator)
+    telemetry.bad_frees_read(&bad)
+    _put(out, u32(len(bad)))
+    for entry in bad {
+        _put_location(out, entry.location)
+        _put_location(out, entry.first_freed)
+        _put(out, u64(entry.address))
+        _put(out, entry.subsystem)
+        _put(out, entry.owner)
+        _put(out, i64(entry.thread))
+        _put(out, entry.main_thread)
+        _put(out, entry.twice)
+        _put(out, i64(entry.count))
+        _put(out, i64(entry.first))
+        _put(out, i64(entry.last))
+    }
 }
 
 wire_apply_telemetry :: proc(m: Wire_Telemetry) -> bool {
@@ -167,6 +184,24 @@ wire_apply_telemetry :: proc(m: Wire_Telemetry) -> bool {
         for _ in 0 ..< census_count {
             key := _take(&rest, telemetry.Census_Key) or_return
             tables.census[key] = _take(&rest, telemetry.Held) or_return
+        }
+
+        bad_count := _take(&rest, u32) or_return
+        clear(&tables.bad_frees)
+        for _ in 0 ..< bad_count {
+            entry: telemetry.Bad_Free
+            entry.location = _take_location(&rest) or_return
+            entry.first_freed = _take_location(&rest) or_return
+            entry.address = uintptr(_take(&rest, u64) or_return)
+            entry.subsystem = _take(&rest, telemetry.Subsystem) or_return
+            entry.owner = _take(&rest, u32) or_return
+            entry.thread = int(_take(&rest, i64) or_return)
+            entry.main_thread = _take(&rest, bool) or_return
+            entry.twice = _take(&rest, bool) or_return
+            entry.count = int(_take(&rest, i64) or_return)
+            entry.first = int(_take(&rest, i64) or_return)
+            entry.last = int(_take(&rest, i64) or_return)
+            append(&tables.bad_frees, entry)
         }
         tables.stats = stats
     case .State, .Want_Snapshot, .Snapshot, .Command, .Font_Fallback:

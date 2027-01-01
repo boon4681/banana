@@ -66,6 +66,31 @@ Memory_Stats :: struct {
     owners:      int,
 }
 
+BAD_FREE_SITES :: 256
+RECENT_FREES   :: 2048
+
+FORWARD_DOUBLE_FREES :: #config(BANANA_BACKTRACE, false)
+
+Bad_Free :: struct {
+    location:    runtime.Source_Code_Location,
+    address:     uintptr,
+    subsystem:   Subsystem,
+    owner:       u32,
+    thread:      int,
+    main_thread: bool,
+    twice:       bool,
+    first_freed: runtime.Source_Code_Location,
+    count:       int,
+    first:       int,
+    last:        int,
+}
+
+@(private)
+Recent_Free :: struct {
+    ptr:      rawptr,
+    location: runtime.Source_Code_Location,
+}
+
 @(private)
 Site_Key :: struct {
     file:   rawptr,
@@ -94,6 +119,10 @@ Tracker :: struct {
     live_blocks: i64,
     peak_bytes:  i64,
     frame:       Frame_Memory,
+    bad_frees:   [dynamic]Bad_Free,
+    recent:      []Recent_Free,
+    recent_at:   int,
+    main_thread: int,
 }
 
 @(private)
@@ -123,6 +152,9 @@ tracker_init :: proc(t: ^Tracker, backing: runtime.Allocator) {
     for &list in t.touched {
         list = make([dynamic]u32, allocator = backing)
     }
+    t.bad_frees = make([dynamic]Bad_Free, allocator = backing)
+    t.recent = make([]Recent_Free, RECENT_FREES, backing)
+    t.main_thread = sync.current_thread_id()
     _tracker = t
 }
 
@@ -141,6 +173,8 @@ tracker_destroy :: proc(t: ^Tracker) {
     for list in t.touched {
         delete(list)
     }
+    delete(t.bad_frees)
+    delete(t.recent, t.backing)
 }
 
 tracker_allocator :: proc(t: ^Tracker) -> runtime.Allocator {
@@ -157,6 +191,9 @@ _tracker_proc :: proc(
     loc := #caller_location,
 ) -> ([]byte, runtime.Allocator_Error) {
     t := cast(^Tracker)data
+    if mode == .Free {
+        return _tracker_free(t, old_memory, old_size, loc)
+    }
     result, err := t.backing.procedure(t.backing.data, mode, size, alignment, old_memory, old_size, loc)
     if err != nil {
         return result, err
@@ -165,10 +202,6 @@ _tracker_proc :: proc(
     case .Alloc, .Alloc_Non_Zeroed:
         sync.mutex_lock(&t.mu)
         _track(t, raw_data(result), size, loc)
-        sync.mutex_unlock(&t.mu)
-    case .Free:
-        sync.mutex_lock(&t.mu)
-        _untrack(t, old_memory)
         sync.mutex_unlock(&t.mu)
     case .Resize, .Resize_Non_Zeroed:
         sync.mutex_lock(&t.mu)
@@ -204,9 +237,103 @@ _tracker_proc :: proc(
         t.live_bytes = 0
         t.live_blocks = 0
         sync.mutex_unlock(&t.mu)
-    case .Query_Features, .Query_Info:
+    case .Free, .Query_Features, .Query_Info:
     }
     return result, err
+}
+
+@(private)
+_tracker_free :: proc(t: ^Tracker, ptr: rawptr, size: int, loc: runtime.Source_Code_Location) -> ([]byte, runtime.Allocator_Error) {
+    sync.mutex_lock(&t.mu)
+    defer sync.mutex_unlock(&t.mu)
+    if ptr != nil && ptr not_in t.blocks {
+        twice := _note_bad_free(t, ptr, loc)
+        if twice && !FORWARD_DOUBLE_FREES {
+            return nil, nil
+        }
+    }
+    result, err := t.backing.procedure(t.backing.data, .Free, 0, 0, ptr, size, loc)
+    if err == nil && ptr in t.blocks {
+        _untrack(t, ptr)
+        t.recent[t.recent_at] = {ptr = ptr, location = loc}
+        t.recent_at = (t.recent_at + 1) % len(t.recent)
+    }
+    return result, err
+}
+
+@(private)
+_note_bad_free :: proc(t: ^Tracker, ptr: rawptr, loc: runtime.Source_Code_Location) -> (twice: bool) {
+    before: runtime.Source_Code_Location
+    for i in 1 ..= len(t.recent) {
+        recent := t.recent[(t.recent_at - i + len(t.recent)) % len(t.recent)]
+        if recent.ptr == nil {
+            break
+        }
+        if recent.ptr == ptr {
+            twice = true
+            before = recent.location
+            break
+        }
+    }
+    frame := frame_count()
+    thread := sync.current_thread_id()
+    entry := Bad_Free{
+        location    = loc,
+        address     = uintptr(ptr),
+        subsystem   = subsystem_of(loc.file_path),
+        owner       = _owner_now,
+        thread      = thread,
+        main_thread = thread == t.main_thread,
+        twice       = twice,
+        first_freed = before,
+        count       = 1,
+        first       = frame,
+        last        = frame,
+    }
+    for &seen in t.bad_frees {
+        if seen.location.line == loc.line && seen.location.column == loc.column && seen.twice == twice && seen.location.file_path == loc.file_path {
+            entry.count = seen.count + 1
+            entry.first = seen.first
+            seen = entry
+            return
+        }
+    }
+    if len(t.bad_frees) < BAD_FREE_SITES {
+        append(&t.bad_frees, entry)
+    }
+    return
+}
+
+bad_frees_read :: proc(out: ^[dynamic]Bad_Free) {
+    clear(out)
+    if _remote != nil {
+        append(out, .._remote.bad_frees[:])
+        return
+    }
+    t := _tracker
+    if t == nil {
+        return
+    }
+    found: [BAD_FREE_SITES]Bad_Free
+    sync.mutex_lock(&t.mu)
+    n := copy(found[:], t.bad_frees[:])
+    sync.mutex_unlock(&t.mu)
+    append(out, ..found[:n])
+}
+
+@(private)
+_bad_frees_clear :: proc() {
+    if _remote != nil {
+        clear(&_remote.bad_frees)
+        return
+    }
+    t := _tracker
+    if t == nil {
+        return
+    }
+    sync.mutex_lock(&t.mu)
+    clear(&t.bad_frees)
+    sync.mutex_unlock(&t.mu)
 }
 
 @(private)

@@ -433,7 +433,7 @@ _panel_key :: proc(s: ^events.Event_Signal) {
         return
     }
     if p.view == .Performance {
-        if perf_key(&p.perf, e.code) do events.prevent_default(s)
+        if perf_key(&p.perf, e.code, e.mods) do events.prevent_default(s)
         return
     }
     if p.view == .Memory {
@@ -662,7 +662,7 @@ _sync_toolbar :: proc(p: ^Panel) {
 
     fps := transmute(f32)intrinsics.atomic_load(&insp.fps_bits)
     count := intrinsics.atomic_load(&insp.node_count)
-    label_set(p.stats, fmt.tprintf("%d nodes  |  app %.0f fps", count, fps))
+    label_set(p.stats, fmt.tprintf("%s nodes   |   %.0f fps", _fmt_n(int(count)), fps))
     label_set(p.title, "Elements (picking)" if picking else "Elements")
 
     mx, my := p.win.input.mouse_x, p.win.input.mouse_y

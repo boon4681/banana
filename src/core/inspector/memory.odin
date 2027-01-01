@@ -1,5 +1,6 @@
 package inspector
 
+import "base:runtime"
 import "core:fmt"
 import "core:hash"
 import "core:math"
@@ -18,20 +19,24 @@ import "src:ui/box"
 import ui_input "src:ui/input"
 import "src:ui/scroll_area"
 
-MEM_STRIP_H    :: f32(26)
-MEM_HEAD_H     :: f32(28)
+MEM_STRIP_H    :: f32(44)
+MEM_HEAD_H     :: f32(30)
 MEM_GRAPH_H    :: f32(170)
-MEM_SCOPE_H    :: f32(34)
+MEM_SCOPE_H    :: f32(36)
 MEM_TH_H       :: f32(26)
 MEM_ROW_H      :: f32(26)
 MEM_KID_H      :: f32(22)
 MEM_PADL       :: f32(54)
-MEM_PADR       :: f32(10)
+MEM_PADR       :: f32(12)
 MEM_LABEL_Y    :: f32(2)
 MEM_BAND_Y     :: f32(22)
-MEM_TOP_Y      :: f32(40)
+MEM_TOP_Y      :: f32(12)
+MEM_TOP_MARKS  :: f32(40)
 MEM_BOT_PAD    :: f32(22)
 MEM_MIN_SPAN   :: 20
+MEM_VALUE_SIZE :: f32(13)
+MEM_CHURN_TAIL :: 120
+MEM_CHURN_CUTS :: 4
 MEM_LEAK_AGE   :: 600
 MEM_NODE_ROWS  :: 300
 MEM_KID_ROWS   :: 40
@@ -39,15 +44,15 @@ MEM_REFRESH    :: f32(0.5)
 MEM_GREW       :: i64(256 << 10)
 MEM_CHURN      :: f64(5)
 
-C_WELL       :: SURFACE_WELL
 C_GREEN      :: SUCCESS
 C_RED        :: DANGER
 C_MK         :: Color{43, 58, 82, 255}
 C_MK_HOVER   :: Color{58, 77, 107, 255}
-C_POP        :: SURFACE_POP
+C_SEGMENT    :: Color{68, 71, 76, 255}
 C_GRID       :: Color{52, 54, 58, 255}
 C_GRID_ZERO  :: Color{95, 99, 104, 255}
-C_GRID_V     :: Color{44, 46, 49, 255}
+C_SHARE      :: Color{94, 128, 184, 255}
+C_ROW_LINE   :: Color{42, 44, 47, 255}
 C_BAND       :: Color{138, 180, 248, 33}
 C_MARK_FAINT :: Color{138, 180, 248, 102}
 C_ANN_LINE   :: Color{242, 139, 130, 153}
@@ -79,7 +84,7 @@ SUBSYSTEM_COLOR := [telemetry.Subsystem]Color{
     .Image        = {246, 178, 107, 255},
     .SVG          = {242, 151, 102, 255},
     .Render       = {102, 157, 246, 255},
-    .Events       = {154, 160, 166, 255},
+    .Events       = {229, 143, 179, 255},
     .Components   = {174, 160, 230, 255},
     .User_Code    = {120, 217, 236, 255},
     .Odin_Library = {124, 129, 135, 255},
@@ -88,8 +93,8 @@ SUBSYSTEM_COLOR := [telemetry.Subsystem]Color{
 
 ENGINE_SUBSYSTEMS :: bit_set[telemetry.Subsystem]{.Style, .Text, .Layout}
 
-ENGINE_SHARED :: "(engine shared)"
-OUTSIDE       :: "(outside components)"
+ENGINE_SHARED :: "Engine shared"
+OUTSIDE       :: "Outside components"
 
 Mem_Tag :: enum u8 {
     Freed_Held,
@@ -123,20 +128,11 @@ Mem_Painted :: struct {
 
 Mem_Hit_Kind :: enum u8 {
     None,
-    Record,
-    Clear,
-    Limit,
-    Unlimit,
-    Options,
-    Keys,
-    Follow,
-    Leaks,
-    Leaks_Off,
     Group,
     Sort,
-    Option_Limit,
-    Option_Inspector,
-    Option_Engine,
+    Issues,
+    Issue_Filter,
+    Mark_Now,
     Menu_Item,
     Site,
     Subsystem,
@@ -246,8 +242,6 @@ Bucket :: struct {
 Mem_Popup :: enum u8 {
     None,
     Menu,
-    Options,
-    Keys,
 }
 
 Menu_Action :: enum u8 {
@@ -326,6 +320,7 @@ Memory_View :: struct {
     graph:      ^Mem_Painted,
     scope_bar:  ^Mem_Painted,
     filter:     ^ui_input.Input,
+    filter_box: ^box.Box,
     table_head: ^Mem_Painted,
     table:      ^scroll_area.Scroll_Area,
     table_body: ^Mem_Painted,
@@ -340,6 +335,7 @@ Memory_View :: struct {
     tracking:   bool,
 
     mode:  Mem_Mode,
+    was_fit: bool,
     va:    int,
     vb:    int,
     marks: [dynamic]Mark,
@@ -357,7 +353,6 @@ Memory_View :: struct {
     has_sel:        bool,
     kid_sel:        Row_Id,
     has_kid_sel:    bool,
-    leaks_only:     bool,
     filter_text:    [dynamic]u8,
     hide_inspector: bool,
     with_engine:    bool,
@@ -374,7 +369,11 @@ Memory_View :: struct {
     census:      map[telemetry.Census_Key]telemetry.Held,
     rows:        [dynamic]Mem_Row,
     leaks:       [dynamic]Annotation,
-    leak_bytes:  i64,
+    bad_frees:   [dynamic]telemetry.Bad_Free,
+    issues:      [dynamic]Issue,
+    issues_open:  bool,
+    issue_filter: Issue_Filter,
+    issue_sel:    u64,
     window:      [2]int,
     dirty:       bool,
     timer:       f32,
@@ -389,7 +388,7 @@ Memory_View :: struct {
     chip_hover:  u8,
     side_hover:  Mem_Hit,
 
-    bar_hits:   [dynamic]Mem_Hit,
+    tools:      Tools,
     strip_hits: [dynamic]Mem_Hit,
     graph_hits: [dynamic]Mem_Hit,
     scope_hits: [dynamic]Mem_Hit,
@@ -406,6 +405,7 @@ Memory_View :: struct {
     small_text: Text_Batch,
     body_text:  Text_Batch,
     title_text: Text_Batch,
+    value_text: Text_Batch,
     tip_text:   Text_Batch,
     row_text:   Text_Arena,
 }
@@ -436,7 +436,9 @@ memory_build :: proc(v: ^Memory_View, font: ^text.Font_Set) -> ^box.Box {
     text_batch_init(&v.small_text, font, FONT_SIZE_SM)
     text_batch_init(&v.body_text, font, FONT_SIZE)
     text_batch_init(&v.title_text, font, SIDE_TITLE_SIZE)
+    text_batch_init(&v.value_text, font, MEM_VALUE_SIZE)
     text_batch_init(&v.tip_text, font, FONT_SIZE)
+    tools_init(&v.tools, &v.small_text, &v.body_text, &v.title_text)
 
     main := box.New({}, "memory-main")
     main->style()->
@@ -471,10 +473,22 @@ memory_build :: proc(v: ^Memory_View, font: ^text.Font_Set) -> ^box.Box {
     v.scope_bar = _mem_painted("memory-scope", v, _mem_scope_paint)
     v.scope_bar->style()->set_flex_grow(1)->set_flex_shrink(1)->set_height(100, node.percent)
     v.scope_bar->on(events.MOUSE_DOWN_EVENT, _mem_scope_down)
-    v.filter = input_field("Filter", "memory-filter")
-    v.filter->style()->set_width(140)->set_height(22)->set_flex_shrink(0)->set_margin_right(10)
+    v.filter_box = row_box("memory-filter-box")
+    v.filter_box->style()->
+        set_width(190)->
+        set_height(24)->
+        set_margin_right(12)->
+        set_padding_left(8)->
+        set_align_items(.Center)
+    v.filter_box->style().background = SURFACE_WELL
+    v.filter_box->style().radius = RADIUS_MD
+    v.filter = input_field("Filter by name or source", "memory-filter")
+    v.filter->style().background = {}
+    v.filter->style().border_width = 0
+    v.filter->style()->set_flex_grow(1)->set_flex_basis(0, node.percent)->set_height(22)
     v.filter.oninput = _mem_filter_input
-    scope_row->add(v.scope_bar, v.filter)
+    v.filter_box->add(icon(.Search, 12, TEXT_FAINT), v.filter)
+    scope_row->add(v.scope_bar, v.filter_box)
 
     v.table_head = _mem_painted("memory-table-head", v, _mem_head_paint)
     v.table_head->style()->set_height(MEM_TH_H)->set_flex_shrink(0)
@@ -542,7 +556,10 @@ memory_destroy :: proc(v: ^Memory_View) {
     delete(v.rows)
     delete(v.leaks)
     delete(v.menu)
-    delete(v.bar_hits)
+    tools_destroy(&v.tools)
+    delete(v.issues)
+    delete(v.bad_frees)
+    text_batch_destroy(&v.value_text)
     delete(v.strip_hits)
     delete(v.graph_hits)
     delete(v.scope_hits)
@@ -606,7 +623,7 @@ _mem_overlay :: proc(n: ^Mem_Painted, z: i32) {
         set_height(100, node.percent)
 }
 
-@(private = "file")
+@(private)
 _fmt_b :: proc(n: f64) -> string {
     a := abs(n)
     switch {
@@ -622,7 +639,7 @@ _fmt_b :: proc(n: f64) -> string {
     return fmt.tprintf("%.0f B", n)
 }
 
-@(private = "file")
+@(private)
 _fmt_d :: proc(n: f64) -> string {
     if abs(n) < 1 {
         return "0"
@@ -630,7 +647,7 @@ _fmt_d :: proc(n: f64) -> string {
     return fmt.tprintf("%s%s", "+" if n > 0 else "-", _fmt_b(abs(n)))
 }
 
-@(private = "file")
+@(private)
 _fmt_n :: proc(n: int) -> string {
     digits := fmt.tprintf("%d", abs(n))
     b := strings.builder_make(context.temp_allocator)
@@ -644,6 +661,24 @@ _fmt_n :: proc(n: int) -> string {
         strings.write_byte(&b, digits[i])
     }
     return strings.to_string(b)
+}
+
+@(private = "file")
+_fmt_rate :: proc(n: f64) -> string {
+    return _fmt_n(int(math.round(n))) if n >= 100 else _fmt_r(n)
+}
+
+@(private = "file")
+_fmt_axis :: proc(n: f64) -> string {
+    if n == 0 {
+        return "0"
+    }
+    for unit in ([3]struct{size: f64, name: string}{{1 << 30, "GB"}, {1 << 20, "MB"}, {1 << 10, "KB"}}) {
+        if n >= unit.size {
+            return fmt.tprintf("%g %s", n / unit.size, unit.name)
+        }
+    }
+    return fmt.tprintf("%g B", n)
 }
 
 @(private = "file")
@@ -662,7 +697,7 @@ _change_ink :: proc(d: f64) -> Color {
     return TEXT_DIM
 }
 
-@(private = "file")
+@(private)
 _mem_reset :: proc(v: ^Memory_View) {
     v.count = 0
     v.mode = .Fit
@@ -672,7 +707,9 @@ _mem_reset :: proc(v: ^Memory_View) {
     v.saved = {}
     v.picks = {}
     v.has_sel = false
-    v.leaks_only = false
+    v.issues_open = false
+    clear(&v.issues)
+    v.was_fit = false
     v.drag = {}
     v.graph_hover = -1
     _mem_close_popup(v)
@@ -692,12 +729,12 @@ memory_collect :: proc(v: ^Memory_View) {
     v.count = v.info.frames
 }
 
-@(private = "file")
+@(private)
 _latest :: proc(v: ^Memory_View) -> int {
     return max(v.count - 1, 0)
 }
 
-@(private = "file")
+@(private)
 _span :: proc(v: ^Memory_View) -> (a, b: int) {
     last := _latest(v)
     switch v.mode {
@@ -718,7 +755,33 @@ _span :: proc(v: ^Memory_View) -> (a, b: int) {
 }
 
 @(private = "file")
+_mem_hold :: proc(v: ^Memory_View) {
+    if v.mode == .Held {
+        return
+    }
+    a, b := _span(v)
+    v.was_fit = v.mode == .Fit
+    v.mode = .Held
+    v.va = a
+    v.vb = b
+}
+
+@(private = "file")
+_mem_go_live :: proc(v: ^Memory_View) {
+    if v.mode != .Held {
+        return
+    }
+    if v.was_fit {
+        v.mode = .Fit
+        return
+    }
+    a, b := _span(v)
+    _set_view(v, _latest(v) - (b - a), _latest(v))
+}
+
+@(private = "file")
 _set_view :: proc(v: ^Memory_View, a, b: int) {
+    v.was_fit = false
     last := _latest(v)
     w := max(MEM_MIN_SPAN, b - a)
     if w >= last {
@@ -737,7 +800,7 @@ _set_view :: proc(v: ^Memory_View, a, b: int) {
     v.vb = start + w
 }
 
-@(private = "file")
+@(private)
 _end_frame :: proc(v: ^Memory_View) -> int {
     return v.b.frame if v.b.kind != .None else _latest(v)
 }
@@ -928,13 +991,13 @@ memory_mark_now :: proc(v: ^Memory_View) {
 
 memory_escape :: proc(v: ^Memory_View) {
     switch {
-    case v.popup_kind != .None:
+    case v.popup_kind != .None || v.tools.popup != .None:
         _mem_close_popup(v)
+    case v.issues_open:
+        v.issues_open = false
     case v.has_sel:
         v.has_sel = false
         v.has_kid_sel = false
-    case v.leaks_only:
-        v.leaks_only = false
     case:
         _drop_range(v)
     }
@@ -959,10 +1022,7 @@ memory_key :: proc(v: ^Memory_View, key: events.Key, mods: events.Mods) -> bool 
         v.mode = .Fit
         _mem_changed(v)
     case .End:
-        if v.mode == .Held {
-            a, b := _span(v)
-            _set_view(v, _latest(v) - (b - a), _latest(v))
-        }
+        _mem_go_live(v)
         _mem_changed(v)
     case .Up:
         _mem_step(v, -1)
@@ -982,7 +1042,7 @@ memory_key :: proc(v: ^Memory_View, key: events.Key, mods: events.Mods) -> bool 
         if .Shift not_in mods {
             return false
         }
-        _mem_toggle_keys(v)
+        _mem_tool_popup(v, .Keys)
     case .Escape:
         memory_escape(v)
     case:
@@ -991,7 +1051,7 @@ memory_key :: proc(v: ^Memory_View, key: events.Key, mods: events.Mods) -> bool 
     return true
 }
 
-@(private = "file")
+@(private)
 _mem_changed :: proc(v: ^Memory_View) {
     v.dirty = true
 }
@@ -1011,6 +1071,10 @@ _mem_row_index :: proc(v: ^Memory_View) -> int {
 
 @(private = "file")
 _mem_step :: proc(v: ^Memory_View, step: int) {
+    if v.issues_open {
+        _issue_step(v, step)
+        return
+    }
     v.has_kid_sel = false
     tops := make([dynamic]int, 0, len(v.rows), context.temp_allocator)
     at := -1
@@ -1043,7 +1107,7 @@ _mem_reveal :: proc(v: ^Memory_View, r: Mem_Row) {
     }
 }
 
-@(private = "file")
+@(private)
 _mem_jump :: proc(v: ^Memory_View, id: Row_Id) {
     group: Mem_Group
     switch id.kind {
@@ -1067,7 +1131,7 @@ _mem_jump :: proc(v: ^Memory_View, id: Row_Id) {
 
 @(private = "file")
 _mem_set_group :: proc(v: ^Memory_View, g: Mem_Group) {
-    v.leaks_only = false
+    v.issues_open = false
     v.group = g
     v.has_sel = false
     v.has_kid_sel = false
@@ -1181,7 +1245,7 @@ _name_key :: proc(s: string) -> u64 {
     return hash.fnv64a(transmute([]byte)s)
 }
 
-@(private = "file")
+@(private)
 _comp_name :: proc(v: ^Memory_View, owner: u32, sub: telemetry.Subsystem) -> string {
     if owner == 0 || int(owner) >= len(v.owners) {
         return ENGINE_SHARED
@@ -1196,7 +1260,7 @@ _comp_name :: proc(v: ^Memory_View, owner: u32, sub: telemetry.Subsystem) -> str
     return v.owners[c].name
 }
 
-@(private = "file")
+@(private)
 _node_name :: proc(v: ^Memory_View, o: u32) -> string {
     if int(o) >= len(v.owners) {
         return "?"
@@ -1220,9 +1284,13 @@ _owner_held :: proc(v: ^Memory_View, owner: u32) -> i64 {
     return held
 }
 
-@(private = "file")
+@(private)
 _site_label :: proc(v: ^Memory_View, i: int) -> string {
-    loc := v.sites[i].location
+    return _loc_label(v.sites[i].location)
+}
+
+@(private)
+_loc_label :: proc(loc: runtime.Source_Code_Location) -> string {
     path := loc.file_path
     cut := 0
     seen := 0
@@ -1238,7 +1306,7 @@ _site_label :: proc(v: ^Memory_View, i: int) -> string {
     return fmt.tprintf("%s:%d", path[cut:], loc.line)
 }
 
-@(private = "file")
+@(private)
 _site_proc :: proc(v: ^Memory_View, i: int) -> string {
     name := v.sites[i].location.procedure
     return name if name != "" else _site_label(v, i)
@@ -1254,7 +1322,7 @@ _matches :: proc(v: ^Memory_View, name, src: string) -> bool {
     return strings.contains(hay, needle)
 }
 
-@(private = "file")
+@(private)
 _hidden_sub :: proc(v: ^Memory_View, s: telemetry.Subsystem) -> bool {
     return v.hide_inspector && s == .Inspector
 }
@@ -1265,7 +1333,6 @@ _mem_refresh :: proc(v: ^Memory_View) {
     context.temp_allocator = text_arena_allocator(&v.row_text)
     clear(&v.rows)
     clear(&v.leaks)
-    v.leak_bytes = 0
     if v.count == 0 {
         return
     }
@@ -1288,22 +1355,25 @@ _mem_refresh :: proc(v: ^Memory_View) {
     telemetry.census(&v.census)
     frames := f64(max(wb - wa + 1, 1))
 
-    owner_held := make(map[u32]i64, 64, context.temp_allocator)
+    owner_held := make(map[u32]telemetry.Held, 64, context.temp_allocator)
     for key, held in v.own_now {
         o, s := telemetry.owner_of_key(key)
         if !_hidden_sub(v, s) {
-            owner_held[o] += held.bytes
+            sum := owner_held[o]
+            sum.bytes += held.bytes
+            sum.blocks += held.blocks
+            owner_held[o] = sum
         }
     }
     for o, i in v.owners {
         if i == 0 || o.kind == .None || o.died < 0 || o.died > end {
             continue
         }
-        if end - o.died > MEM_LEAK_AGE && owner_held[u32(i)] > 0 {
+        if end - o.died > MEM_LEAK_AGE && owner_held[u32(i)].bytes > 0 {
             append(&v.leaks, Annotation{frame = o.died, owner = u32(i)})
-            v.leak_bytes += owner_held[u32(i)]
         }
     }
+    _issues_refresh(v, owner_held)
 
     switch v.group {
     case .Component:
@@ -1350,7 +1420,40 @@ _row_from :: proc(v: ^Memory_View, id: Row_Id, name, src: string, b: Bucket, fra
 }
 
 @(private = "file")
-_rows_components :: proc(v: ^Memory_View, end: int, frames: f64) {
+_steady_churn :: proc(v: ^Memory_View) -> map[string]bool {
+    from, to := v.window[0], v.window[1]
+    length := min((to - from + 1) / 2, MEM_CHURN_TAIL) / MEM_CHURN_CUTS
+    steady := make(map[string]bool, 16, context.temp_allocator)
+    if length < 1 {
+        return steady
+    }
+    act := make(map[u32]telemetry.Activity, 64, context.temp_allocator)
+    for cut in 0 ..< MEM_CHURN_CUTS {
+        z := to - cut * length
+        telemetry.activity_in(.Owners, z - length + 1, z, &act)
+        allocs := make(map[string]u64, 32, context.temp_allocator)
+        for key, a in act {
+            o, s := telemetry.owner_of_key(key)
+            if !_hidden_sub(v, s) {
+                allocs[_comp_name(v, o, s)] += a.allocs
+            }
+        }
+        if cut == 0 {
+            for name, count in allocs {
+                steady[name] = f64(count) / f64(length) >= MEM_CHURN
+            }
+            continue
+        }
+        for name, &on in steady {
+            on = on && f64(allocs[name]) / f64(length) >= MEM_CHURN
+        }
+    }
+    return steady
+}
+
+@(private = "file")
+_rows_components :: proc(v: ^Memory_View, end: int, frames: f64, filtered := true) {
+    steady := _steady_churn(v)
     buckets := make(map[string]Bucket, 32, context.temp_allocator)
     for key, held in v.own_now {
         o, s := telemetry.owner_of_key(key)
@@ -1410,11 +1513,11 @@ _rows_components :: proc(v: ^Memory_View, end: int, frames: f64) {
         src := sources[name]
         switch name {
         case ENGINE_SHARED:
-            src = "fonts, glyph cache, stylesheets, unowned"
+            src = "fonts, glyph cache, stylesheets"
         case OUTSIDE:
             src = "nodes the host built"
         }
-        if !_matches(v, name, src) {
+        if filtered && !_matches(v, name, src) {
             continue
         }
         r := _row_from(v, {.Component, _name_key(name)}, name, src, b, frames)
@@ -1430,7 +1533,7 @@ _rows_components :: proc(v: ^Memory_View, end: int, frames: f64) {
         if r.has_delta && r.retained - r.before > MEM_GREW && .Freed_Held not_in r.tags {
             r.tags += {.Grew}
         }
-        if r.alloc >= MEM_CHURN {
+        if steady[name] {
             r.tags += {.Churn}
         }
         append(&v.rows, r)
@@ -1464,9 +1567,6 @@ _rows_nodes :: proc(v: ^Memory_View, end: int, frames: f64) {
         }
         w := v.owners[o]
         freed := w.died >= 0 && w.died <= end
-        if v.leaks_only && !(freed && end - w.died > MEM_LEAK_AGE) {
-            continue
-        }
         name := _node_name(v, o)
         comp := _comp_name(v, o, .Nodes)
         src := fmt.tprintf("in %s", comp)
@@ -1484,6 +1584,30 @@ _rows_nodes :: proc(v: ^Memory_View, end: int, frames: f64) {
         }
         append(&v.rows, r)
     }
+}
+
+@(private)
+_node_row :: proc(v: ^Memory_View, owner: u32) -> Mem_Row {
+    b: Bucket
+    for key, held in v.own_now {
+        o, s := telemetry.owner_of_key(key)
+        if o == owner && !_hidden_sub(v, s) {
+            _bucket_add(&b, s, held)
+        }
+    }
+    for key, held in v.own_before {
+        o, s := telemetry.owner_of_key(key)
+        if o == owner && !_hidden_sub(v, s) {
+            b.before += held.bytes
+        }
+    }
+    r := _row_from(v, {.Node, u64(owner)}, _node_name(v, owner), fmt.tprintf("in %s", _comp_name(v, owner, .Nodes)), b, 1)
+    r.owner = owner
+    if w := v.owners[owner]; w.died >= 0 {
+        r.freed_at = w.died
+        r.tags += {.Freed_Held}
+    }
+    return r
 }
 
 @(private = "file")
@@ -1681,7 +1805,13 @@ memory_sync :: proc(p: ^Panel, dt: f32) {
     mx, my := p.win.input.mouse_x, p.win.input.mouse_y
     v.mouse = {mx, my}
 
-    bar_h := BAR_H + (BANNER_H if v.info.limit_hit else 0)
+    tools_sync(&v.tools, v.mouse, v.scale, dt)
+    filter := .None if v.issues_open else node.Display.Flex
+    if v.filter_box->style()->get_display() != filter {
+        v.filter_box->style()->set_display(filter)
+    }
+
+    bar_h := tools_bar_height(v.info)
     if v.bar.rect.h != bar_h {
         v.bar->style()->set_height(bar_h)
     }
@@ -1694,7 +1824,7 @@ memory_sync :: proc(p: ^Panel, dt: f32) {
     v.graph_hover = -1
     v.chip_hover = 0
     v.side_hover = {}
-    if !v.drag.active && v.popup_kind == .None {
+    if !v.drag.active && !_mem_blocked(v) {
         g := v.graph.rect
         if common.rect_intersect(g, mx, my) && my >= g.y + MEM_HEAD_H && v.count > 0 {
             v.chip_hover = _chip_at(v, mx, my)
@@ -1719,6 +1849,9 @@ memory_sync :: proc(p: ^Panel, dt: f32) {
             last := v.rows[len(v.rows) - 1]
             h = max(last.y + last.h, h)
         }
+        if v.issues_open {
+            h = max(f32(len(_issues_listed(v))) * MEM_ROW_H, 60)
+        }
         if abs(v.table_body.rect.h - h) >= 1 {
             v.table_body->style()->set_height(h)
         }
@@ -1728,7 +1861,7 @@ memory_sync :: proc(p: ^Panel, dt: f32) {
     }
 }
 
-@(private = "file")
+@(private)
 _hit_at :: proc(hits: []Mem_Hit, x, y: f32, dx: f32 = 0, dy: f32 = 0) -> (Mem_Hit, bool) {
     for h in hits {
         r := h.rect
@@ -1741,154 +1874,19 @@ _hit_at :: proc(hits: []Mem_Hit, x, y: f32, dx: f32 = 0, dy: f32 = 0) -> (Mem_Hi
     return {}, false
 }
 
-@(private = "file")
+@(private)
+_mem_blocked :: proc(v: ^Memory_View) -> bool {
+    return v.popup_kind != .None || v.tools.popup != .None
+}
+
+@(private)
 _hot :: proc(v: ^Memory_View, r: common.Rect) -> bool {
-    return !v.drag.active && v.popup_kind == .None && common.rect_intersect(r, v.mouse.x, v.mouse.y)
-}
-
-@(private = "file")
-_ty :: proc(b: ^Text_Batch, cy: f32) -> f32 {
-    return cy - b.size * 0.62
-}
-
-@(private = "file")
-_button :: proc(v: ^Memory_View, p: painter.Painter, hits: ^[dynamic]Mem_Hit, x, cy: f32, caption: string, kind: Mem_Hit_Kind, open := false, fill := C_BTN, edge := LINE, lead: f32 = 0, enabled := true) -> f32 {
-    b := &v.body_text
-    w := text_width(b, caption) + 18 + lead
-    rect := common.Rect{x, cy - 11, w, 22}
-    color := fill
-    border := edge
-    if open {
-        color = ROW_SELECT
-        border = BTN_ON
-    } else if enabled && fill == C_BTN && _hot(v, rect) {
-        color = C_BTN_HOVER
-    }
-    painter.rect(p, rect, color, RADIUS_MD)
-    painter.border(p, rect, border, 1, RADIUS_MD)
-    text_draw(b, x + 9 + lead, _ty(b, cy), caption, TEXT if enabled else TEXT_FAINT, v.scale)
-    if enabled {
-        append(hits, Mem_Hit{rect = rect, kind = kind})
-    }
-    return w
-}
-
-@(private = "file")
-_toggle :: proc(v: ^Memory_View, p: painter.Painter, b: ^Text_Batch, hits: ^[dynamic]Mem_Hit, x, cy: f32, caption: string, on: bool, kind: Mem_Hit_Kind) -> f32 {
-    w := 5 + 12 + 6 + text_width(b, caption) + 7
-    rect := common.Rect{x, cy - 10, w, 20}
-    hot := _hot(v, rect)
-    if hot {
-        painter.rect(p, rect, ROW_HOVER, 4)
-    }
-    _check(p, x + 5, cy - 6, ACCENT if on else TEXT_FAINT, on)
-    text_draw(b, x + 23, _ty(b, cy), caption, TEXT if hot else TEXT_DIM, v.scale)
-    append(hits, Mem_Hit{rect = rect, kind = kind})
-    return w
+    return !v.drag.active && !_mem_blocked(v) && common.rect_intersect(r, v.mouse.x, v.mouse.y)
 }
 
 @(private = "file")
 _mem_bar_paint :: proc(v: ^Memory_View, r: common.Rect) {
-    p := painter.get()
-    b := &v.body_text
-    clear(&v.bar_hits)
-    painter.rect(p, {r.x, r.y, r.w, BAR_H}, PANEL)
-    painter.rect(p, {r.x, r.y + BAR_H - 1, r.w, 1}, LINE)
-    painter.push_clip(p, r, .Scissor)
-    defer painter.pop_clip(p)
-    cy := r.y + BAR_H * 0.5
-    x := r.x + 10
-
-    recording := v.info.capturing
-    rec_x := x
-    if recording {
-        x += _button(v, p, &v.bar_hits, x, cy, "Stop", .Record, fill = C_REC, edge = C_REC_EDGE, lead = 14) + 8
-    } else {
-        x += _button(v, p, &v.bar_hits, x, cy, "Record", .Record, lead = 14) + 8
-    }
-    text_flush(b, p)
-    if recording {
-        painter.rect(p, {rec_x + 9, cy - 4, 8, 8}, TEXT, 1)
-    } else {
-        painter.rect(p, {rec_x + 9, cy - 4, 8, 8}, C_RED, 4)
-    }
-    x += _button(v, p, &v.bar_hits, x, cy, "Clear", .Clear, enabled = v.count > 0) + 14
-
-    right := r.x + r.w - 10
-    right -= text_width(b, "?") + 18
-    _button(v, p, &v.bar_hits, right, cy, "?", .Keys, open = v.popup_kind == .Keys)
-    right -= text_width(b, "Options") + 18 + 8
-    _button(v, p, &v.bar_hits, right, cy, "Options", .Options, open = v.popup_kind == .Options)
-
-    ty := _ty(b, cy)
-    frames_num := _fmt_n(v.count)
-    size_val := _fmt_b(f64(v.info.bytes))
-    of := " of 2 GB" if v.info.limited else ""
-    frames_w := text_width(b, frames_num) + text_width(b, " frames") + 14
-    size_w := text_width(b, size_val) + text_width(b, of) + 14
-    limit_w := 5 + 12 + 6 + text_width(b, "2 GB limit") + 7 + 8
-    avail := right - 10 - x
-    show_track := v.info.limited && avail >= frames_w + 88 + size_w + limit_w
-    show_limit := avail >= frames_w + size_w + limit_w
-
-    text_draw(b, x, ty, frames_num, TEXT, v.scale)
-    x += text_width(b, frames_num)
-    text_draw(b, x, ty, " frames", TEXT_DIM, v.scale)
-    x += text_width(b, " frames") + 14
-
-    if show_track {
-        meter := common.Rect{x, cy - 2.5, 80, 5}
-        painter.rect(p, meter, LINE, 2.5)
-        share := min(f32(f64(v.info.bytes) / f64(telemetry.CAPTURE_LIMIT)), 1)
-        if share > 0 {
-            painter.rect(p, {meter.x, meter.y, max(meter.w * share, 2), meter.h}, C_RED if share > 0.9 else BTN_ON, 2.5)
-        }
-        x += 88
-    }
-
-    text_draw(b, x, ty, size_val, TEXT, v.scale)
-    x += text_width(b, size_val)
-    if of != "" {
-        text_draw(b, x, ty, of, TEXT_DIM, v.scale)
-        x += text_width(b, of)
-    }
-    x += 12
-
-    if show_limit {
-        x += _toggle(v, p, b, &v.bar_hits, x, cy, "2 GB limit", v.info.limited, .Limit) + 8
-    }
-
-    if !v.tracking {
-        room := right - 10 - (x + 8)
-        notes := [3]string{
-            "Heap tracking is off: wrap context.allocator in telemetry.Tracker.",
-            "Heap tracking is off (wrap context.allocator)",
-            "Heap tracking off",
-        }
-        for note in notes {
-            if text_width(b, note) <= room {
-                text_draw(b, right - 10 - text_width(b, note), ty, note, C_RED, v.scale)
-                break
-            }
-        }
-    }
-    text_flush(b, p)
-
-    if v.info.limit_hit {
-        band := common.Rect{r.x, r.y + BAR_H, r.w, BANNER_H}
-        painter.rect(p, band, C_REC)
-        painter.rect(p, {band.x, band.y + band.h - 1, band.w, 1}, C_REC_EDGE)
-        bcy := band.y + BANNER_H * 0.5
-        clear_w := text_width(b, "Clear") + 18
-        unlim_w := text_width(b, "Remove limit") + 18
-        rx := band.x + band.w - 10 - clear_w
-        _button(v, p, &v.bar_hits, rx, bcy, "Clear", .Clear, fill = C_REC, edge = C_REC_EDGE)
-        rx -= unlim_w + 8
-        _button(v, p, &v.bar_hits, rx, bcy, "Remove limit", .Unlimit, fill = C_REC, edge = C_REC_EDGE)
-        caption := "Recording stopped at the 2 GB limit."
-        text_draw(b, band.x + 12, _ty(b, bcy), text_fit(b, caption, max(rx - band.x - 20, 0)), C_ANN_TEXT, v.scale)
-        text_flush(b, p)
-    }
+    tools_bar_paint(&v.tools, r, {info = v.info, count = v.count, follow = v.mode != .Held})
 }
 
 @(private = "file")
@@ -1898,15 +1896,18 @@ _mem_bar_down :: proc(s: ^events.Event_Signal) {
     if p == nil || e == nil || e.button != 0 {
         return
     }
-    v := &p.memory
-    h, ok := _hit_at(v.bar_hits[:], e.x, e.y)
+    h, ok := tool_at(p.memory.tools.hits[:], e.x, e.y)
     if !ok {
-        if v.popup_kind != .None {
-            _mem_close_popup(v)
-        }
         return
     }
-    #partial switch h.kind {
+    _mem_run_tool(&p.memory, h.tool)
+    events.stop_propagation(s)
+    events.prevent_default(s)
+}
+
+@(private = "file")
+_mem_run_tool :: proc(v: ^Memory_View, tool: Tool) {
+    #partial switch tool {
     case .Record:
         memory_toggle_record(v)
     case .Clear:
@@ -1921,53 +1922,44 @@ _mem_bar_down :: proc(s: ^events.Event_Signal) {
         telemetry.capture_limit_set(false)
         telemetry.capture_set(true)
         v.info = telemetry.capture_info()
-    case .Options:
-        if v.popup_kind == .Options {
-            _mem_close_popup(v)
+    case .Follow:
+        if v.mode == .Held {
+            _mem_go_live(v)
         } else {
-            _mem_open_popup(v, .Options, {h.rect.x + h.rect.w, h.rect.y + h.rect.h + 4})
+            _mem_hold(v)
         }
+        _mem_changed(v)
+    case .Whole:
+        v.mode = .Fit
+        _mem_changed(v)
+    case .Settings:
+        _mem_tool_popup(v, .Settings)
     case .Keys:
-        _mem_toggle_keys(v)
+        _mem_tool_popup(v, .Keys)
+    case .Close:
+        _mem_tool_popup(v, .None)
+    case .Hide_Inspector:
+        v.hide_inspector = !v.hide_inspector
+        _mem_changed(v)
+    case .With_Engine:
+        v.with_engine = !v.with_engine
+        _mem_changed(v)
     }
-    events.stop_propagation(s)
-    events.prevent_default(s)
 }
 
 @(private = "file")
-_mem_toggle_keys :: proc(v: ^Memory_View) {
-    if v.popup_kind == .Keys {
-        _mem_close_popup(v)
-        return
+_mem_tool_popup :: proc(v: ^Memory_View, popup: Tool_Popup) {
+    next := Tool_Popup.None if v.tools.popup == popup else popup
+    _mem_close_popup(v)
+    v.tools.popup = next
+    if v.popup != nil && next != .None {
+        v.popup->style()->set_display(.Flex)
     }
-    at := [2]f32{v.root.rect.x + v.root.rect.w - 10, v.root.rect.y + BAR_H}
-    for h in v.bar_hits {
-        if h.kind == .Keys {
-            at = {h.rect.x + h.rect.w, h.rect.y + h.rect.h + 4}
-        }
-    }
-    _mem_open_popup(v, .Keys, at)
 }
 
 @(private = "file")
-_strip_item_w :: proc(b: ^Text_Batch, key, value: string) -> f32 {
-    return 10 + text_width(b, key) + 6 + text_width(b, value) + 10
-}
-
-@(private = "file")
-_strip_item :: proc(v: ^Memory_View, p: painter.Painter, x: ^f32, r: common.Rect, key, value: string, ink: Color, last := false) -> common.Rect {
-    b := &v.body_text
-    ty := _ty(b, r.y + r.h * 0.5)
-    start := x^
-    x^ += 10
-    text_draw(b, x^, ty, key, TEXT_FAINT, v.scale)
-    x^ += text_width(b, key) + 6
-    text_draw(b, x^, ty, value, ink, v.scale)
-    x^ += text_width(b, value) + 10
-    if !last {
-        painter.rect(p, {x^, r.y + 6, 1, r.h - 12}, LINE)
-    }
-    return {start, r.y, x^ - start, r.h}
+_strip_cell_w :: proc(v: ^Memory_View, key, value: string) -> f32 {
+    return max(text_width(&v.small_text, key), text_width(&v.value_text, value)) + 25
 }
 
 @(private = "file")
@@ -1975,42 +1967,30 @@ _mem_strip_paint :: proc(v: ^Memory_View, r: common.Rect) {
     p := painter.get()
     b := &v.body_text
     clear(&v.strip_hits)
-    painter.rect(p, r, C_WELL)
+    painter.rect(p, r, SURFACE_WELL)
     painter.rect(p, {r.x, r.y + r.h - 1, r.w, 1}, LINE)
     painter.push_clip(p, r, .Scissor)
     defer painter.pop_clip(p)
-    cy := r.y + r.h * 0.5
-    x := r.x + 2
+    cy := r.y + (r.h - 1) * 0.5
     if v.count == 0 {
         msg := "Waiting for frames. Press Stop or Space to pause." if v.info.capturing else "No frames recorded yet. Press Record or Space."
-        text_draw(b, x + 10, _ty(b, cy), msg, TEXT_FAINT, v.scale)
+        text_draw(b, r.x + 12, _text_y(b, cy), msg, TEXT_FAINT, v.scale)
         text_flush(b, p)
         return
     }
-    held := "none"
-    if len(v.leaks) > 0 {
-        held = fmt.tprintf("%d, %s", len(v.leaks), _fmt_b(f64(v.leak_bytes)))
-    }
-    lead := "Freed, still held"
-    lx := r.x + r.w - _strip_item_w(b, lead, held)
-    painter.rect(p, {lx, r.y + 6, 1, r.h - 12}, LINE)
-    rect := _strip_item(v, p, &lx, r, lead, held, C_RED if len(v.leaks) > 0 else TEXT, true)
-    if len(v.leaks) > 0 {
-        if _hot(v, rect) {
-            painter.rect(p, {rect.x + rect.w - 10 - text_width(b, held), cy + 7, text_width(b, held), 1}, C_RED)
-        }
-        append(&v.strip_hits, Mem_Hit{rect = rect, kind = .Leaks})
-    }
-    text_flush(b, p)
-    max_x := rect.x - 2
-    painter.push_clip(p, {r.x, r.y, max(max_x - r.x, 0), r.h}, .Scissor)
-    defer painter.pop_clip(p)
 
-    end := _end_frame(v)
-    t := _totals_at(v, end)
-    at := "Frame"
-    if v.b.kind == .Mark {
-        at = fmt.tprintf("%c, frame", v.b.letter)
+    right := r.x + r.w - 10
+    if !v.tracking {
+        for note in ([2]string{"Heap tracking is off: wrap context.allocator in telemetry.Tracker.", "Heap tracking is off"}) {
+            w := text_width(b, note)
+            if w < r.w * 0.5 {
+                right -= w
+                text_draw(b, right, _text_y(b, cy), note, C_RED, v.scale)
+                break
+            }
+        }
+    } else if len(v.issues) > 0 || v.issues_open {
+        right = _issue_pill_paint(v, p, right, cy)
     }
 
     Strip_Entry :: struct {
@@ -2018,14 +1998,14 @@ _mem_strip_paint :: proc(v: ^Memory_View, r: common.Rect) {
         value: string,
         ink:   Color,
     }
+    t := _totals_at(v, _end_frame(v))
     items := make([dynamic]Strip_Entry, 0, 6, context.temp_allocator)
-    append(&items, Strip_Entry{at, _fmt_n(end), TEXT})
     append(&items, Strip_Entry{"Heap", _fmt_b(f64(t.heap)), TEXT})
     if v.a.kind != .None {
         d := f64(t.heap - _heap_at(v, v.a.frame))
-        append(&items, Strip_Entry{_pair_name(v), _fmt_d(d), C_RED if d > 0 else TEXT})
+        append(&items, Strip_Entry{fmt.tprintf("Heap, %s", _pair_name(v)), _fmt_d(d), _change_ink(d)})
     }
-    append(&items, Strip_Entry{"Private", _fmt_b(f64(t.private)), TEXT})
+    append(&items, Strip_Entry{"Process private", _fmt_b(f64(t.private)), TEXT})
     append(&items, Strip_Entry{"Unattributed", _fmt_b(f64(t.other)), TEXT})
     a, z := _avg_range(v)
     allocs, frees := 0.0, 0.0
@@ -2035,18 +2015,22 @@ _mem_strip_paint :: proc(v: ^Memory_View, r: common.Rect) {
         frees += f64(m.frees)
     }
     n := f64(max(z - a + 1, 1))
-    append(&items, Strip_Entry{"Allocs/f", fmt.tprintf("%s / %s", _fmt_r(allocs / n), _fmt_r(frees / n)), TEXT})
+    append(&items, Strip_Entry{"Allocations / frame", _fmt_rate(allocs / n), TEXT})
+    append(&items, Strip_Entry{"Frees / frame", _fmt_rate(frees / n), TEXT})
 
-    shown := 0
+    x := r.x
     for item in items {
-        w := _strip_item_w(b, item.key, item.value)
-        if shown > 0 && x + w > max_x {
+        w := _strip_cell_w(v, item.key, item.value)
+        if x + w > right - 8 {
             break
         }
-        next_fits := shown + 1 < len(items) && x + w + _strip_item_w(b, items[shown + 1].key, items[shown + 1].value) <= max_x
-        _strip_item(v, p, &x, r, item.key, item.value, item.ink, !next_fits)
-        shown += 1
+        text_draw(&v.small_text, x + 12, r.y + 6, item.key, TEXT_DIM, v.scale)
+        text_strong(&v.value_text, x + 12, r.y + 20, item.value, item.ink, v.scale)
+        x += w
+        painter.rect(p, {x - 1, r.y, 1, r.h}, LINE)
     }
+    text_flush(&v.small_text, p)
+    text_flush(&v.value_text, p)
     text_flush(b, p)
 }
 
@@ -2058,9 +2042,8 @@ _mem_strip_down :: proc(s: ^events.Event_Signal) {
         return
     }
     v := &p.memory
-    if h, ok := _hit_at(v.strip_hits[:], e.x, e.y); ok && h.kind == .Leaks {
-        _mem_set_group(v, .Node)
-        v.leaks_only = true
+    if h, ok := _hit_at(v.strip_hits[:], e.x, e.y); ok && h.kind == .Issues {
+        issues_show(v, !v.issues_open)
         events.stop_propagation(s)
     }
 }
@@ -2166,23 +2149,21 @@ _mem_graph_paint :: proc(v: ^Memory_View, r: common.Rect) {
     defer painter.pop_clip(p)
 
     hcy := r.y + MEM_HEAD_H * 0.5
-    x := r.x + 10
-    text_draw(b, x, _ty(b, hcy), "Live bytes", TEXT, v.scale)
-    x += text_width(b, "Live bytes") + 14
-    follow := "Whole recording" if v.mode == .Fit else "Follow live"
-    right := r.x + r.w - 10 - (5 + 12 + 6 + text_width(b, follow) + 7)
-    _toggle(v, p, b, &v.graph_hits, right, hcy, follow, v.mode != .Held, .Follow)
+    x := r.x + 12
+    text_strong(b, x, _text_y(b, hcy), "Live bytes", TEXT, v.scale)
+    x += text_width(b, "Live bytes") + 15
+    right := r.x + r.w
     for s in telemetry.Subsystem {
         if _hidden_sub(v, s) {
             continue
         }
-        w := 13 + text_width(sm, SUBSYSTEM_NAME[s])
+        w := 13 + text_width(b, SUBSYSTEM_NAME[s])
         if x + w > right - 12 {
             break
         }
         painter.rect(p, {x, hcy - 4, 8, 8}, SUBSYSTEM_COLOR[s], 2)
-        text_draw(sm, x + 13, _ty(sm, hcy), SUBSYSTEM_NAME[s], TEXT_DIM, v.scale)
-        x += w + 10
+        text_draw(b, x + 13, _text_y(b, hcy), SUBSYSTEM_NAME[s], TEXT_DIM, v.scale)
+        x += w + 11
     }
     text_flush(b, p)
     text_flush(sm, p)
@@ -2190,7 +2171,7 @@ _mem_graph_paint :: proc(v: ^Memory_View, r: common.Rect) {
     g := common.Rect{r.x, r.y + MEM_HEAD_H, r.w, MEM_GRAPH_H}
     x0 := g.x + MEM_PADL
     x1 := g.x + g.w - MEM_PADR
-    top := g.y + MEM_TOP_Y
+    top := g.y + (MEM_TOP_MARKS if len(v.leaks) > 0 || len(v.marks) > 0 || v.a.kind != .None else MEM_TOP_Y)
     bot := g.y + g.h - MEM_BOT_PAD
     band := g.y + MEM_BAND_Y
     if v.count == 0 {
@@ -2209,14 +2190,12 @@ _mem_graph_paint :: proc(v: ^Memory_View, r: common.Rect) {
     for k := 0; f64(k) * step <= ymax + 1; k += 1 {
         yy := math.round(_y_of(f64(k) * step, ymax, top, bot))
         painter.rect(p, {x0, yy, x1 - x0, 1}, C_GRID_ZERO if k == 0 else C_GRID)
-        caption := _fmt_b(f64(k) * step)
-        text_draw(sm, x0 - 6 - text_width(sm, caption), yy - sm.size * 0.62, caption, TEXT_FAINT, v.scale)
+        caption := _fmt_axis(f64(k) * step)
+        text_draw(sm, x0 - 8 - text_width(sm, caption), yy - sm.size * 0.62, caption, TEXT_FAINT, v.scale)
     }
     fstep := max(1, int(_nice(f64(z - a) / f64(max(2, int((x1 - x0) / 110))))))
     for f := (a + fstep - 1) / fstep * fstep; f <= z; f += fstep {
         xx := math.round(_x_of(v, f))
-        painter.rect(p, {xx, top, 1, bot - top}, C_GRID_V)
-        painter.rect(p, {xx, bot, 1, 4}, C_GRID_ZERO)
         caption := _fmt_n(f)
         text_draw(sm, xx - text_width(sm, caption) * 0.5, bot + 6, caption, TEXT_FAINT, v.scale)
     }
@@ -2247,7 +2226,7 @@ _mem_graph_paint :: proc(v: ^Memory_View, r: common.Rect) {
         }
         if any {
             col := SUBSYSTEM_COLOR[s]
-            painter.triangles(p, points, indices, {col.r, col.g, col.b, 191})
+            painter.triangles(p, points, indices, {col.r, col.g, col.b, 235})
         }
     }
 
@@ -2335,19 +2314,6 @@ _mem_graph_down :: proc(s: ^events.Event_Signal) {
     events.prevent_default(s)
     _mem_close_popup(v)
     if e.y < v.graph.rect.y + MEM_HEAD_H {
-        if h, ok := _hit_at(v.graph_hits[:], e.x, e.y); ok && h.kind == .Follow && e.button == 0 {
-            a, b := _span(v)
-            switch v.mode {
-            case .Held:
-                _set_view(v, _latest(v) - (b - a), _latest(v))
-            case .Follow:
-                v.mode = .Held
-                v.va = a
-                v.vb = b
-            case .Fit:
-            }
-            _mem_changed(v)
-        }
         return
     }
     if v.count == 0 {
@@ -2373,15 +2339,15 @@ _mem_graph_move :: proc(s: ^events.Event_Signal) {
         return
     }
     if d.button == 0 {
+        if !d.moved {
+            _mem_hold(v)
+        }
         d.moved = true
         _select_range(v, d.f0, _frame_at_x(v, e.x))
         return
     }
-    if !d.moved && v.mode == .Fit {
-        a, b := _span(v)
-        v.mode = .Held
-        v.va = a
-        v.vb = b
+    if !d.moved {
+        _mem_hold(v)
     }
     d.moved = true
     dx := e.x - d.x0
@@ -2445,12 +2411,7 @@ _mem_graph_wheel :: proc(s: ^events.Event_Signal) {
     }
     if .Shift in input.modifiers() || abs(e.delta_x) > abs(e.delta_y) {
         delta := e.delta_x if e.delta_x != 0 else e.delta_y
-        if v.mode == .Fit {
-            a, b := _span(v)
-            v.mode = .Held
-            v.va = a
-            v.vb = b
-        }
+        _mem_hold(v)
         _pan_by(v, -delta)
         return
     }
@@ -2577,16 +2538,10 @@ _mem_open_popup :: proc(v: ^Memory_View, kind: Mem_Popup, at: [2]f32) {
 @(private = "file")
 _mem_close_popup :: proc(v: ^Memory_View) {
     v.popup_kind = .None
+    v.tools.popup = .None
     if v.popup != nil {
         v.popup->style()->set_display(.None)
     }
-}
-
-@(private = "file")
-_pop_box :: proc(p: painter.Painter, r: common.Rect) {
-    painter.rect(p, {r.x - 2, r.y + 2, r.w + 4, r.h + 6}, Color{0, 0, 0, 60}, 8)
-    painter.rect(p, r, C_POP, 6)
-    painter.border(p, r, LINE, 1, 6)
 }
 
 @(private = "file")
@@ -2596,165 +2551,95 @@ _pop_place :: proc(at: [2]f32, w, h: f32, window: common.Rect) -> common.Rect {
     return {x, y, w, h}
 }
 
-@(private = "file")
-_inspector_ms :: proc(v: ^Memory_View) -> f64 {
-    if v.count == 0 {
-        return 0
-    }
-    a := max(0, v.count - 600)
-    sum := 0.0
-    for i in a ..< v.count {
-        sum += f64(telemetry.frame_at(i).zones[.Inspector].ns)
-    }
-    return sum / f64(v.count - a) / 1e6
+MEM_KEYS_RECORDING := [?]Key_Row{
+    {"Record or stop", {"Space", ""}},
+    {"Mark this frame", {"M", ""}},
 }
 
-Key_Line :: struct {
-    key:  string,
-    does: string,
+MEM_KEYS_GRAPH := [?]Key_Row{
+    {"Show whole recording", {"Home", ""}},
+    {"Follow live", {"End", ""}},
+    {"Zoom", {"Wheel", ""}},
+    {"Pan", {"Shift", "Wheel"}},
+    {"Compare a range", {"Drag", ""}},
+    {"Add or compare marks", {"Right-click", ""}},
 }
 
-MEM_KEYS_GRAPH := [?]Key_Line{
-    {"Wheel", "Zoom"},
-    {"Shift+wheel, right-drag", "Pan"},
-    {"Drag", "Compare a range"},
-    {"Click a mark", "Add it to the comparison, or take it out"},
-    {"Right-click", "Add, compare or delete marks"},
-    {"Home / End", "Whole recording / follow live"},
+MEM_KEYS_TABLE := [?]Key_Row{
+    {"Move between rows", {"up", "down"}},
+    {"Open or close a row", {"right", "left"}},
+    {"Filter", {"Ctrl", "F"}},
 }
 
-MEM_KEYS_EVERYWHERE := [?]Key_Line{
-    {"M", "Mark now"},
-    {"Space", "Record or stop"},
-    {"Ctrl+F", "Filter"},
-    {"Up / Down", "Move the selection"},
-    {"Right / Left", "Expand / collapse the row"},
-    {"Esc", "Back"},
+MEM_KEYS_GENERAL := [?]Key_Row{
+    {"Close, then clear selection", {"Esc", ""}},
+    {"Show this sheet", {"?", ""}},
 }
 
 @(private = "file")
 _mem_popup_paint :: proc(v: ^Memory_View, r: common.Rect) {
-    p := painter.get()
-    b := &v.body_text
     clear(&v.popup_hits)
     window := v.root.rect
-    switch v.popup_kind {
+    switch v.tools.popup {
     case .None:
-        return
-    case .Menu:
-        w := f32(190)
-        h := f32(8)
-        for item in v.menu {
-            if item.action == .Separator {
-                h += 9
-                continue
-            }
-            caption, key := _menu_caption(v, item)
-            w = max(w, text_width(b, caption) + (text_width(b, key) + 24 if key != "" else 0) + 28)
-            h += 24
+        if v.popup_kind == .Menu {
+            _mem_menu_paint(v, window)
         }
-        box_r := _pop_place(v.popup_at, w, h, window)
-        _pop_box(p, box_r)
-        y := box_r.y + 4
-        for item, i in v.menu {
-            if item.action == .Separator {
-                painter.rect(p, {box_r.x + 6, y + 4, box_r.w - 12, 1}, LINE)
-                y += 9
-                continue
-            }
-            row := common.Rect{box_r.x + 4, y, box_r.w - 8, 24}
-            caption, key := _menu_caption(v, item)
-            if !item.off && common.rect_intersect(row, v.mouse.x, v.mouse.y) {
-                painter.rect(p, row, ROW_SELECT, 4)
-            }
-            danger := item.action == .Delete_Mark || item.action == .Delete_All
-            ink := TEXT_FAINT if item.off else (C_RED if danger else TEXT)
-            text_draw(b, row.x + 10, _ty(b, row.y + 12), caption, ink, v.scale)
-            if key != "" {
-                text_draw(b, row.x + row.w - 10 - text_width(b, key), _ty(b, row.y + 12), key, TEXT_FAINT, v.scale)
-            }
-            if !item.off {
-                append(&v.popup_hits, Mem_Hit{rect = row, kind = .Menu_Item, value = i})
-            }
-            y += 24
+    case .Settings:
+        settings := [?]Setting{
+            {"Recording", "Stop at 2 GB", "Recording stops when the capture is full.", .Limit, v.info.limited},
+            {"Memory", "Hide the inspector's own memory", "Leaves it out of every total and row.", .Hide_Inspector, v.hide_inspector},
+            {"Memory", "Charge engine work to components", "Style, text and layout count toward the component that caused them.", .With_Engine, v.with_engine},
         }
-    case .Options:
-        lines := [3]string{"Stop recording at 2 GB", "Leave out the inspector's own memory", "Count style, text and layout for the component that caused them"}
-        on := [3]bool{v.info.limited, v.hide_inspector, v.with_engine}
-        kinds := [3]Mem_Hit_Kind{.Option_Limit, .Option_Inspector, .Option_Engine}
-        w := f32(300)
-        rows_h := [3]f32{}
-        for k in 0 ..< 3 {
-            rows_h[k] = 26 if text_width(b, lines[k]) <= w - 46 else 42
-        }
-        h := 8 + rows_h[0] + rows_h[1] + rows_h[2] + 6 + 9 + 26 + 6
-        box_r := _pop_place({v.popup_at.x - w, v.popup_at.y}, w, h, window)
-        _pop_box(p, box_r)
-        y := box_r.y + 8
-        for k in 0 ..< 3 {
-            row := common.Rect{box_r.x + 6, y, box_r.w - 12, rows_h[k]}
-            hot := common.rect_intersect(row, v.mouse.x, v.mouse.y)
-            if hot {
-                painter.rect(p, row, ROW_HOVER, 4)
-            }
-            _check(p, row.x + 8, row.y + 7, ACCENT if on[k] else TEXT_FAINT, on[k])
-            ink := TEXT if hot else TEXT_DIM
-            if rows_h[k] > 26 {
-                first, rest := _split_line(b, lines[k], row.w - 40)
-                text_draw(b, row.x + 28, row.y + 5, first, ink, v.scale)
-                text_draw(b, row.x + 28, row.y + 22, rest, ink, v.scale)
-            } else {
-                text_draw(b, row.x + 28, _ty(b, row.y + 13), lines[k], ink, v.scale)
-            }
-            append(&v.popup_hits, Mem_Hit{rect = row, kind = kinds[k]})
-            y += rows_h[k]
-        }
-        y += 6
-        painter.rect(p, {box_r.x + 10, y + 4, box_r.w - 20, 1}, LINE)
-        y += 9
-        info := fmt.tprintf("%.2f ms per frame", _inspector_ms(v))
-        text_draw(b, box_r.x + 14, _ty(b, y + 13), "Inspector overhead", TEXT_FAINT, v.scale)
-        text_draw(b, box_r.x + box_r.w - 14 - text_width(b, info), _ty(b, y + 13), info, TEXT_DIM, v.scale)
+        settings_paint(&v.tools, window, settings[:], inspector_cost_ms(v.count))
     case .Keys:
-        kw := f32(0)
-        for k in MEM_KEYS_GRAPH {
-            kw = max(kw, text_width(b, k.key))
-        }
-        for k in MEM_KEYS_EVERYWHERE {
-            kw = max(kw, text_width(b, k.key))
-        }
-        w := f32(360)
-        h := f32(10 + 22 + len(MEM_KEYS_GRAPH) * 20 + 8 + 22 + len(MEM_KEYS_EVERYWHERE) * 20 + 10)
-        box_r := _pop_place({v.popup_at.x - w, v.popup_at.y}, w, h, window)
-        _pop_box(p, box_r)
-        y := box_r.y + 10
-        for title, k in ([2]string{"Graph", "Everywhere"}) {
-            text_draw(b, box_r.x + 14, y, title, TEXT, v.scale)
-            text_draw(b, box_r.x + 14.5, y, title, TEXT, v.scale)
-            y += 22
-            list := MEM_KEYS_GRAPH[:] if k == 0 else MEM_KEYS_EVERYWHERE[:]
-            for line in list {
-                text_draw(b, box_r.x + 14, y, line.key, TEXT, v.scale)
-                text_draw(b, box_r.x + 28 + kw, y, text_fit(b, line.does, box_r.w - kw - 42), TEXT_DIM, v.scale)
-                y += 20
-            }
-            y += 8
-        }
+        left := [?]Key_Group{{"Recording", MEM_KEYS_RECORDING[:]}, {"Graph", MEM_KEYS_GRAPH[:]}}
+        right := [?]Key_Group{{"Table", MEM_KEYS_TABLE[:]}, {"General", MEM_KEYS_GENERAL[:]}}
+        keys_paint(&v.tools, window, {left[:], right[:]})
     }
-    text_flush(b, p)
 }
 
 @(private = "file")
-_split_line :: proc(b: ^Text_Batch, s: string, w: f32) -> (first, rest: string) {
-    cut := len(s)
-    for cut > 0 && text_width(b, s[:cut]) > w {
-        next := strings.last_index_byte(s[:cut], ' ')
-        if next <= 0 {
-            break
+_mem_menu_paint :: proc(v: ^Memory_View, window: common.Rect) {
+    p := painter.get()
+    b := &v.body_text
+    w := f32(190)
+    h := f32(8)
+    for item in v.menu {
+        if item.action == .Separator {
+            h += 9
+            continue
         }
-        cut = next
+        caption, key := _menu_caption(v, item)
+        w = max(w, text_width(b, caption) + (text_width(b, key) + 24 if key != "" else 0) + 28)
+        h += 24
     }
-    return s[:cut], strings.trim_left_space(s[cut:])
+    box_r := _pop_place(v.popup_at, w, h, window)
+    _pop_box(p, box_r)
+    y := box_r.y + 4
+    for item, i in v.menu {
+        if item.action == .Separator {
+            painter.rect(p, {box_r.x + 6, y + 4, box_r.w - 12, 1}, LINE)
+            y += 9
+            continue
+        }
+        row := common.Rect{box_r.x + 4, y, box_r.w - 8, 24}
+        caption, key := _menu_caption(v, item)
+        if !item.off && common.rect_intersect(row, v.mouse.x, v.mouse.y) {
+            painter.rect(p, row, ROW_SELECT, 4)
+        }
+        danger := item.action == .Delete_Mark || item.action == .Delete_All
+        ink := TEXT_FAINT if item.off else (C_RED if danger else TEXT)
+        text_draw(b, row.x + 10, _text_y(b, row.y + 12), caption, ink, v.scale)
+        if key != "" {
+            text_draw(b, row.x + row.w - 10 - text_width(b, key), _text_y(b, row.y + 12), key, TEXT_FAINT, v.scale)
+        }
+        if !item.off {
+            append(&v.popup_hits, Mem_Hit{rect = row, kind = .Menu_Item, value = i})
+        }
+        y += 24
+    }
+    text_flush(b, p)
 }
 
 @(private = "file")
@@ -2767,25 +2652,24 @@ _mem_popup_down :: proc(s: ^events.Event_Signal) {
     v := &p.memory
     events.stop_propagation(s)
     events.prevent_default(s)
+    if v.tools.popup != .None {
+        h, ok := tool_at(v.tools.popup_hits[:], e.x, e.y)
+        if !ok || e.button != 0 {
+            _mem_close_popup(v)
+            return
+        }
+        _mem_run_tool(v, h.tool)
+        return
+    }
     h, ok := _hit_at(v.popup_hits[:], e.x, e.y)
     if !ok || e.button != 0 {
         _mem_close_popup(v)
         return
     }
-    #partial switch h.kind {
-    case .Menu_Item:
+    if h.kind == .Menu_Item {
         item := v.menu[h.value]
         _mem_close_popup(v)
         _mem_run_menu(v, item)
-    case .Option_Limit:
-        telemetry.capture_limit_set(!v.info.limited)
-        v.info = telemetry.capture_info()
-    case .Option_Inspector:
-        v.hide_inspector = !v.hide_inspector
-        _mem_changed(v)
-    case .Option_Engine:
-        v.with_engine = !v.with_engine
-        _mem_changed(v)
     }
 }
 
@@ -2795,7 +2679,7 @@ _mk_chip :: proc(v: ^Memory_View, p: painter.Painter, x, cy: f32, letter: u8, on
     caption := fmt.tprintf("%c", letter)
     w := max(16, text_width(sm, caption) + 6)
     painter.rect(p, {x, cy - 8, w, 16}, BTN_ON if on else C_MK, 3)
-    text_draw(sm, x + (w - text_width(sm, caption)) * 0.5, _ty(sm, cy), caption, TEXT if on else ACCENT, v.scale)
+    text_draw(sm, x + (w - text_width(sm, caption)) * 0.5, _text_y(sm, cy), caption, TEXT if on else ACCENT, v.scale)
     return w
 }
 
@@ -2827,96 +2711,73 @@ _scope_end :: proc(v: ^Memory_View, p: painter.Painter, x: ^f32, cy: f32, e: End
         x^ += 6
     }
     caption := fmt.tprintf("%s" if compact else "frame %s", _fmt_n(e.frame))
-    text_draw(b, x^, _ty(b, cy), caption, TEXT_FAINT if e.kind == .Mark else TEXT_DIM, v.scale)
+    text_draw(b, x^, _text_y(b, cy), caption, TEXT_FAINT if e.kind == .Mark else TEXT_DIM, v.scale)
     x^ += text_width(b, caption)
+}
+
+@(private)
+_segments_paint :: proc(v: ^Memory_View, p: painter.Painter, x, cy: f32, captions: []string, on: int, kind: Mem_Hit_Kind) {
+    b := &v.body_text
+    painter.rect(p, {x, cy - 12, _segments_w(v, captions), 24}, SURFACE_WELL, RADIUS_MD + 1)
+    at := x + 2
+    for caption, i in captions {
+        w := text_width(b, caption) + 20
+        cell := common.Rect{at, cy - 10, w, 20}
+        hot := _hot(v, cell)
+        if i == on {
+            painter.rect(p, cell, C_SEGMENT, RADIUS_MD)
+        }
+        text_draw(b, at + 10, _text_y(b, cy), caption, TEXT if i == on || hot else TEXT_DIM, v.scale)
+        append(&v.scope_hits, Mem_Hit{rect = cell, kind = kind, value = i})
+        at += w
+    }
+}
+
+@(private)
+_segments_w :: proc(v: ^Memory_View, captions: []string) -> f32 {
+    w := f32(4)
+    for caption in captions {
+        w += text_width(&v.body_text, caption) + 20
+    }
+    return w
 }
 
 @(private = "file")
 _mem_scope_paint :: proc(v: ^Memory_View, r: common.Rect) {
     p := painter.get()
     b := &v.body_text
-    sm := &v.small_text
     clear(&v.scope_hits)
     painter.rect(p, r, BG)
+    if v.issues_open {
+        _issues_head_paint(v, p, r)
+        return
+    }
     cy := r.y + r.h * 0.5
-    ty := _ty(b, cy)
-
-    seg_pad := f32(8)
-    total := f32(0)
-    for g in Mem_Group {
-        total += text_width(b, MEM_GROUP_NAME[g]) + seg_pad * 2
+    captions: [len(Mem_Group)]string
+    for name, g in MEM_GROUP_NAME {
+        captions[int(g)] = name
     }
-    gx := max(r.x + 10, r.x + r.w - 8 - total)
-    seg_x := gx
-    painter.rect(p, {seg_x, cy - 11, total, 22}, C_BTN, RADIUS_MD)
-    painter.border(p, {seg_x, cy - 11, total, 22}, LINE, 1, RADIUS_MD)
-    for g in Mem_Group {
-        w := text_width(b, MEM_GROUP_NAME[g]) + seg_pad * 2
-        cell := common.Rect{seg_x, cy - 11, w, 22}
-        on := g == v.group
-        hot := _hot(v, cell)
-        if on {
-            painter.rect(p, {cell.x + 2, cell.y + 2, cell.w - 4, cell.h - 4}, BTN_ON, RADIUS_SM)
-        } else if hot {
-            painter.rect(p, {cell.x + 2, cell.y + 2, cell.w - 4, cell.h - 4}, C_BTN_HOVER, RADIUS_SM)
-        }
-        text_draw(b, seg_x + seg_pad, ty, MEM_GROUP_NAME[g], TEXT if on || hot else TEXT_DIM, v.scale)
-        append(&v.scope_hits, Mem_Hit{rect = cell, kind = .Group, value = int(g)})
-        seg_x += w
-    }
+    x := r.x + 12
+    _segments_paint(v, p, x, cy, captions[:], int(v.group), .Group)
+    x += _segments_w(v, captions[:]) + 14
     text_flush(b, p)
-
-    avail := max(gx - 10 - (r.x + 10), 0)
-    if avail > 0 {
-        painter.push_clip(p, {r.x, r.y, max(gx - 8 - r.x, 0), r.h}, .Scissor)
-        defer painter.pop_clip(p)
-
-        full_w := f32(0)
-        if v.a.kind == .None {
-            full_w = text_width(b, "Live")
+    if v.a.kind != .None {
+        full := _scope_end_w(v, v.a, false) + text_width(b, "to") + 16
+        full += _scope_end_w(v, v.b, false) if v.b.kind != .None else text_width(b, "now")
+        compact := x + full > r.x + r.w - 8
+        painter.push_clip(p, {x, r.y, max(r.x + r.w - 8 - x, 0), r.h}, .Scissor)
+        _scope_end(v, p, &x, cy, v.a, compact)
+        gap := f32(5) if compact else f32(8)
+        text_draw(b, x + gap, _text_y(b, cy), "to", TEXT_FAINT, v.scale)
+        x += text_width(b, "to") + gap * 2
+        if v.b.kind != .None {
+            _scope_end(v, p, &x, cy, v.b, compact)
         } else {
-            full_w = _scope_end_w(v, v.a, false) + text_width(b, "to") + 16
-            full_w += _scope_end_w(v, v.b, false) if v.b.kind != .None else text_width(b, "now")
+            text_draw(b, x, _text_y(b, cy), "now", TEXT_DIM, v.scale)
         }
-        leaks_label := "Freed, still held"
-        leaks_w := (8 + text_width(b, leaks_label) + 6 + 16 + 10) if v.leaks_only else f32(0)
-        compact := v.a.kind != .None && (full_w + leaks_w > avail)
-        if compact && v.leaks_only {
-            compact_w := _scope_end_w(v, v.a, true) + text_width(b, "to") + 12 + (_scope_end_w(v, v.b, true) if v.b.kind != .None else text_width(b, "now"))
-            if compact_w + leaks_w > avail {
-                leaks_label = "Freed"
-            }
-        }
-
-        x := r.x + 10
-        if v.a.kind == .None {
-            text_draw(b, x, ty, "Live", TEXT_DIM, v.scale)
-            x += text_width(b, "Live")
-        } else {
-            _scope_end(v, p, &x, cy, v.a, compact)
-            gap := f32(5) if compact else f32(8)
-            text_draw(b, x + gap, ty, "to", TEXT_FAINT, v.scale)
-            x += text_width(b, "to") + gap * 2
-            if v.b.kind != .None {
-                _scope_end(v, p, &x, cy, v.b, compact)
-            } else {
-                text_draw(b, x, ty, "now", TEXT_DIM, v.scale)
-                x += text_width(b, "now")
-            }
-        }
-        if v.leaks_only {
-            x += 8
-            w := 7 + text_width(b, leaks_label) + 5 + 14
-            chip := common.Rect{x, cy - 10, w, 20}
-            painter.rect(p, chip, ROW_SELECT, RADIUS_MD)
-            painter.border(p, chip, BTN_ON, 1, RADIUS_MD)
-            text_draw(b, x + 7, ty, leaks_label, TEXT, v.scale)
-            off := common.Rect{x + w - 16, cy - 9, 14, 18}
-            text_draw(b, off.x + 3, ty, "x", TEXT if _hot(v, off) else TEXT_DIM, v.scale)
-            append(&v.scope_hits, Mem_Hit{rect = off, kind = .Leaks_Off})
-        }
-        text_flush(sm, p)
+        text_flush(&v.small_text, p)
         text_flush(b, p)
+        painter.pop_clip(p)
     }
 }
 
@@ -2934,8 +2795,8 @@ _mem_scope_down :: proc(s: ^events.Event_Signal) {
     }
     events.stop_propagation(s)
     #partial switch h.kind {
-    case .Leaks_Off:
-        v.leaks_only = false
+    case .Issue_Filter:
+        v.issue_filter = Issue_Filter(h.value)
         _mem_changed(v)
     case .Group:
         _mem_set_group(v, Mem_Group(h.value))
@@ -2947,24 +2808,24 @@ _mem_columns :: proc(v: ^Memory_View, avail_w: f32) -> [dynamic]Mem_Column {
     inst := v.group == .Component
     out := make([dynamic]Mem_Column, 0, 9, context.temp_allocator)
     append(&out, Mem_Column{.Name, MEM_GROUP_NAME[v.group], 0, true})
-    append(&out, Mem_Column{.Count, "Instances" if inst else "Blocks", 64, false})
-    append(&out, Mem_Column{.Retained, "Retained", 76, false})
+    append(&out, Mem_Column{.Count, "Instances" if inst else "Blocks", 74, false})
+    append(&out, Mem_Column{.Retained, "Retained", 84, false})
     if inst {
-        append(&out, Mem_Column{.Per, "Per inst", 72, false})
+        append(&out, Mem_Column{.Per, "Per instance", 88, false})
     }
-    append(&out, Mem_Column{.Held_As, "Held as", 96, true})
+    append(&out, Mem_Column{.Held_As, "Held as", 104, true})
     if v.a.kind != .None {
         append(&out, Mem_Column{.Change, "Change", 76, false})
     }
     if inst {
-        append(&out, Mem_Column{.Alloc, "Allocs/f", 68, false})
-        append(&out, Mem_Column{.Free, "Frees/f", 64, false})
+        append(&out, Mem_Column{.Alloc, "Allocs / frame", 96, false})
+        append(&out, Mem_Column{.Free, "Frees / frame", 94, false})
     }
     if inst || v.group == .Node {
         append(&out, Mem_Column{.Tags, "", 92, true})
     }
 
-    min_name := f32(140)
+    min_name := f32(170)
     drop_order := [?]Mem_Col{.Free, .Alloc, .Per, .Tags, .Held_As, .Count}
     for drop in drop_order {
         fixed := f32(0)
@@ -3000,7 +2861,7 @@ _col_x :: proc(cols: []Mem_Column, r: common.Rect) -> []f32 {
     return xs
 }
 
-@(private = "file")
+@(private)
 _sort_arrow :: proc(p: painter.Painter, cx, cy: f32, color: Color, down: bool) {
     if down {
         pts := [3][2]f32{{cx - 3, cy - 1.5}, {cx + 3, cy - 1.5}, {cx, cy + 2.5}}
@@ -3020,29 +2881,33 @@ _mem_head_paint :: proc(v: ^Memory_View, r: common.Rect) {
     painter.rect(p, {r.x, r.y + r.h - 1, r.w, 1}, LINE)
     painter.push_clip(p, r, .Scissor)
     defer painter.pop_clip(p)
+    if v.issues_open {
+        _issues_columns_paint(v, p, r)
+        return
+    }
     cols := _mem_columns(v, r.w)
     xs := _col_x(cols[:], r)
     key := _sort_key_of(v)
     cy := r.y + r.h * 0.5
-    ty := _ty(b, cy)
+    ty := _text_y(b, cy)
     for c, i in cols {
         cell := common.Rect{xs[i], r.y, xs[i + 1] - xs[i], r.h}
         sortable := c.col != .Held_As && c.col != .Tags
         on := c.col == key
         caption := c.label
-        ink := TEXT if on || (sortable && _hot(v, cell)) else TEXT_FAINT
+        ink := TEXT if on || (sortable && _hot(v, cell)) else TEXT_DIM
         arrow_w := f32(10) if on else f32(0)
         if c.left {
-            tx := cell.x + 8
+            tx := cell.x + (12 if c.col == .Name else 8)
             text_draw(b, tx, ty, caption, ink, v.scale)
             if on {
-                _sort_arrow(p, tx + text_width(b, caption) + 6, cy, ACCENT, v.sort_dir < 0)
+                _sort_arrow(p, tx + text_width(b, caption) + 7, cy, TEXT, v.sort_dir < 0)
             }
         } else {
             tx := cell.x + cell.w - 8 - arrow_w - text_width(b, caption)
             text_draw(b, tx, ty, caption, ink, v.scale)
             if on {
-                _sort_arrow(p, cell.x + cell.w - 11, cy, ACCENT, v.sort_dir < 0)
+                _sort_arrow(p, cell.x + cell.w - 10, cy, TEXT, v.sort_dir < 0)
             }
         }
         if sortable {
@@ -3061,7 +2926,7 @@ _mem_head_down :: proc(s: ^events.Event_Signal) {
     }
     v := &p.memory
     h, ok := _hit_at(v.head_hits[:], e.x, e.y)
-    if !ok || h.kind != .Sort {
+    if !ok || h.kind != .Sort || v.issues_open {
         return
     }
     col := Mem_Col(h.value)
@@ -3078,8 +2943,8 @@ _mem_head_down :: proc(s: ^events.Event_Signal) {
 
 @(private = "file")
 _comp_bar :: proc(p: painter.Painter, r: common.Rect, subs: [telemetry.Subsystem]i64, total: i64) {
-    painter.rect(p, r, LINE, 2)
     if total <= 0 {
+        painter.rect(p, r, LINE)
         return
     }
     x := r.x
@@ -3088,25 +2953,25 @@ _comp_bar :: proc(p: painter.Painter, r: common.Rect, subs: [telemetry.Subsystem
             continue
         }
         w := r.w * f32(f64(value) / f64(total))
-        painter.rect(p, {x, r.y, w, r.h}, SUBSYSTEM_COLOR[s])
+        painter.rect(p, {x, r.y, max(w - 1, 1) if x + w < r.x + r.w - 1 else w, r.h}, SUBSYSTEM_COLOR[s])
         x += w
     }
 }
 
 @(private = "file")
 _tag_w :: proc(b: ^Text_Batch, t: Mem_Tag) -> f32 {
-    return text_width(b, MEM_TAG_TEXT[t]) + 10
+    return text_width(b, MEM_TAG_TEXT[t]) + 12
 }
 
 @(private = "file")
 _draw_tag :: proc(v: ^Memory_View, p: painter.Painter, b: ^Text_Batch, x, cy: f32, t: Mem_Tag) -> f32 {
     w := _tag_w(b, t)
-    painter.border(p, {x, cy - 8, w, 16}, MEM_TAG_EDGE[t], 1, 3)
-    text_draw(b, x + 5, _ty(b, cy), MEM_TAG_TEXT[t], MEM_TAG_INK[t], v.scale)
+    painter.border(p, {x, cy - 8, w, 16}, MEM_TAG_EDGE[t], 1, RADIUS_SM)
+    text_draw(b, x + 6, _text_y(b, cy), MEM_TAG_TEXT[t], MEM_TAG_INK[t], v.scale)
     return w
 }
 
-@(private = "file")
+@(private)
 _put_right :: proc(v: ^Memory_View, b: ^Text_Batch, right, ty: f32, s: string, ink: Color) {
     text_draw(b, right - text_width(b, s), ty, s, ink, v.scale)
 }
@@ -3118,13 +2983,15 @@ _mem_table_paint :: proc(v: ^Memory_View, r: common.Rect) {
     sm := &v.small_text
     view := v.table.rect
     painter.rect(p, {r.x, max(r.y, view.y), r.w, view.h}, BG)
+    if v.issues_open {
+        _issues_table_paint(v, p, r)
+        return
+    }
     if len(v.rows) == 0 {
         caption := "No live allocations."
         switch {
         case v.count == 0:
             caption = "Nothing recorded yet."
-        case v.leaks_only:
-            caption = "Nothing freed is still held."
         case len(v.filter_text) > 0:
             caption = fmt.tprintf("Nothing matches \"%s\".", string(v.filter_text[:]))
         }
@@ -3150,14 +3017,15 @@ _mem_table_paint :: proc(v: ^Memory_View, r: common.Rect) {
         } else if over && _hot(v, rect) {
             painter.rect(p, rect, ROW_HOVER)
         }
+        painter.rect(p, {rect.x, rect.y + rect.h - 1, rect.w, 1}, C_ROW_LINE)
         cy := y + row.h * 0.5
-        ty := _ty(b, cy)
+        ty := _text_y(b, cy)
         for c, k in cols {
             cell := common.Rect{xs[k], y, xs[k + 1] - xs[k], row.h}
             right := cell.x + cell.w - 8
             switch c.col {
             case .Name:
-                x := cell.x + 8
+                x := cell.x + 11
                 if row.kid {
                     x += 22
                     name := text_fit(b, row.name, cell.w - 40)
@@ -3172,7 +3040,7 @@ _mem_table_paint :: proc(v: ^Memory_View, r: common.Rect) {
                     x += text_width(b, name) + 8
                 }
                 if row.src != "" && x < cell.x + cell.w - 30 {
-                    text_draw(sm, x, _ty(sm, cy), text_fit(sm, row.src, cell.x + cell.w - 8 - x), TEXT_FAINT, v.scale)
+                    text_draw(b, x, ty, text_fit(b, row.src, cell.x + cell.w - 8 - x), TEXT_FAINT, v.scale)
                 }
             case .Count:
                 switch {
@@ -3194,7 +3062,7 @@ _mem_table_paint :: proc(v: ^Memory_View, r: common.Rect) {
                     _put_right(v, b, right, ty, _fmt_b(f64(row.retained) / f64(row.count)) if row.count > 0 else "-", TEXT_DIM)
                 }
             case .Held_As:
-                bar := common.Rect{cell.x + 8, cy - 4, cell.w - 16, 8}
+                bar := common.Rect{cell.x + 8, math.round(cy - 3), cell.w - 16, 7}
                 if row.kid {
                     if row.before > 0 {
                         painter.rect(p, bar, LINE, 2)
@@ -3217,7 +3085,7 @@ _mem_table_paint :: proc(v: ^Memory_View, r: common.Rect) {
                 }
             case .Alloc:
                 if !row.kid {
-                    _put_right(v, b, right, ty, _fmt_r(row.alloc), TEXT if row.alloc >= MEM_CHURN else TEXT_DIM)
+                    _put_right(v, b, right, ty, _fmt_r(row.alloc), TEXT if .Churn in row.tags else TEXT_DIM)
                 }
             case .Free:
                 if !row.kid {
@@ -3247,6 +3115,12 @@ _mem_table_down :: proc(s: ^events.Event_Signal) {
     v := &p.memory
     body := v.table_body.rect
     y := e.y - body.y
+    if v.issues_open {
+        if _issue_down(v, y) {
+            events.stop_propagation(s)
+        }
+        return
+    }
     at := -1
     for r, i in v.rows {
         if y >= r.y && y < r.y + r.h {
@@ -3273,7 +3147,7 @@ _mem_table_down :: proc(s: ^events.Event_Signal) {
         return
     }
     v.has_kid_sel = false
-    caret_x := body.x + 8
+    caret_x := body.x + 11
     if (e.x >= caret_x - 2 && e.x <= caret_x + 16) || (double && v.has_sel && v.sel == row.id) {
         if v.open[row.id] {
             delete_key(&v.open, row.id)
@@ -3315,8 +3189,15 @@ Tip_Line :: struct {
 
 @(private = "file")
 _mem_tips_paint :: proc(v: ^Memory_View, r: common.Rect) {
-    if v.drag.active || v.popup_kind != .None {
+    if v.drag.active || _mem_blocked(v) {
         return
+    }
+    tools_tip_paint(&v.tools, v.root.rect)
+    for h in v.strip_hits {
+        if h.kind == .Issues && _hot(v, h.rect) {
+            caption := "Back to the table" if v.issues_open else "Bad frees, and freed nodes that still hold memory"
+            tooltip_paint(&v.tools, v.root.rect, h.rect, caption, "Esc" if v.issues_open else "")
+        }
     }
     lines := make([dynamic]Tip_Line, 0, 16, context.temp_allocator)
     switch {
@@ -3410,7 +3291,7 @@ _mb_batch :: proc(v: ^Memory_View, font: Side_Font) -> ^Text_Batch {
     return &v.body_text
 }
 
-@(private = "file")
+@(private)
 _mb_text :: proc(mb: ^Mem_Builder, x, y: f32, s: string, color: Color, font := Side_Font.Body) -> f32 {
     v := mb.v
     at := len(v.side_chars)
@@ -3420,24 +3301,24 @@ _mb_text :: proc(mb: ^Mem_Builder, x, y: f32, s: string, color: Color, font := S
     return w
 }
 
-@(private = "file")
+@(private)
 _mb_right :: proc(mb: ^Mem_Builder, right, y: f32, s: string, color: Color, font := Side_Font.Body) -> f32 {
     w := text_width(_mb_batch(mb.v, font), s)
     _mb_text(mb, right - w, y, s, color, font)
     return w
 }
 
-@(private = "file")
+@(private)
 _mb_rect :: proc(mb: ^Mem_Builder, r: common.Rect, color: Color, radius := 0) {
     append(&mb.v.side_items, Side_Item{kind = .Rect, rect = r, color = color, a = radius})
 }
 
-@(private = "file")
+@(private)
 _mb_hit :: proc(mb: ^Mem_Builder, r: common.Rect, kind: Mem_Hit_Kind, value := 0, key: u64 = 0, row := true) {
     append(&mb.v.side_hits, Mem_Hit{rect = r, kind = kind, value = value, key = key, row = row})
 }
 
-@(private = "file")
+@(private)
 _mb_header :: proc(mb: ^Mem_Builder, title, meta: string, tags: bit_set[Mem_Tag] = {}) {
     v := mb.v
     shown := text_fit(&v.title_text, title, mb.right - mb.left)
@@ -3448,7 +3329,7 @@ _mb_header :: proc(mb: ^Mem_Builder, title, meta: string, tags: bit_set[Mem_Tag]
         if t in tags {
             w := _tag_w(&v.small_text, t)
             _mb_rect(mb, {x, mb.y + 1, w, 16}, MEM_TAG_EDGE[t], -3)
-            _mb_text(mb, x + 5, mb.y + 3, MEM_TAG_TEXT[t], MEM_TAG_INK[t], .Small)
+            _mb_text(mb, x + 6, mb.y + 3, MEM_TAG_TEXT[t], MEM_TAG_INK[t], .Small)
             x += w + 4
         }
     }
@@ -3460,12 +3341,12 @@ _mb_header :: proc(mb: ^Mem_Builder, title, meta: string, tags: bit_set[Mem_Tag]
     mb.y += 10
 }
 
-@(private = "file")
+@(private)
 _mb_section :: proc(mb: ^Mem_Builder, title, note: string) {
     v := mb.v
     mb.y += 16
     _mb_text(mb, mb.left, mb.y, title, TEXT)
-    _mb_text(mb, mb.left + 0.5, mb.y, title, TEXT)
+    _mb_text(mb, mb.left + 0.45, mb.y, title, TEXT)
     if note != "" {
         room := mb.right - mb.left - text_width(&v.body_text, title) - 16
         _mb_right(mb, mb.right, mb.y + 1, text_fit(&v.small_text, note, room), TEXT_FAINT, .Small)
@@ -3473,7 +3354,7 @@ _mb_section :: proc(mb: ^Mem_Builder, title, note: string) {
     mb.y += 22
 }
 
-@(private = "file")
+@(private)
 _mb_fact :: proc(mb: ^Mem_Builder, key, value: string, ink := TEXT) {
     _mb_text(mb, mb.left, mb.y, key, TEXT_DIM)
     _mb_right(mb, mb.right, mb.y, value, ink)
@@ -3490,7 +3371,7 @@ _mb_bar :: proc(mb: ^Mem_Builder, parts: []i64, colors: []Color, total: i64) {
             continue
         }
         w := r.w * f32(f64(value) / f64(total))
-        _mb_rect(mb, {x, r.y, w, r.h}, colors[i])
+        _mb_rect(mb, {x, r.y, max(w - 1, 1) if x + w < r.x + r.w - 1 else w, r.h}, colors[i])
         x += w
     }
     mb.y += 18
@@ -3498,8 +3379,8 @@ _mb_bar :: proc(mb: ^Mem_Builder, parts: []i64, colors: []Color, total: i64) {
 
 @(private = "file")
 _mb_mrow :: proc(mb: ^Mem_Builder, color: Color, key: string, value: i64, pct := -1) {
-    _mb_rect(mb, {mb.left, mb.y + 5, 3, 12}, color, 1)
-    _mb_text(mb, mb.left + 10, mb.y + 4, key, TEXT_DIM)
+    _mb_rect(mb, {mb.left, mb.y + 7, 8, 8}, color, 2)
+    _mb_text(mb, mb.left + 16, mb.y + 4, key, TEXT_DIM)
     right := mb.right
     if pct >= 0 {
         _mb_right(mb, right, mb.y + 4, fmt.tprintf("%d%%", pct), TEXT_FAINT)
@@ -3533,7 +3414,7 @@ _mb_held_as :: proc(mb: ^Mem_Builder, subs: [telemetry.Subsystem]i64, total: i64
     }
 }
 
-@(private = "file")
+@(private)
 _mb_li :: proc(mb: ^Mem_Builder, name, q, b: string, name_ink: Color, kind: Mem_Hit_Kind, value := 0, key: u64 = 0, q_ink := TEXT) {
     v := mb.v
     y := mb.y
@@ -3662,7 +3543,7 @@ _mem_side_build :: proc(v: ^Memory_View) {
     }
 }
 
-@(private = "file")
+@(private)
 _selected_row :: proc(v: ^Memory_View) -> (Mem_Row, bool) {
     if at := _mem_row_index(v); at >= 0 {
         return v.rows[at], true
@@ -3673,8 +3554,14 @@ _selected_row :: proc(v: ^Memory_View) -> (Mem_Row, bool) {
 @(private = "file")
 _mem_side_fill :: proc(v: ^Memory_View, mb: ^Mem_Builder) {
     end := _end_frame(v)
+    if v.issues_open {
+        if issue, ok := _issue_selected(v); ok {
+            _side_issue(v, mb, issue, end)
+            return
+        }
+    }
     r, found := _selected_row(v)
-    if !found {
+    if !found || v.issues_open {
         _side_summary(v, mb, end)
         return
     }
@@ -3750,11 +3637,11 @@ _side_component :: proc(v: ^Memory_View, mb: ^Mem_Builder, r: Mem_Row, end: int)
         }
     }
     if len(per) > 0 {
-        _side_button(mb, "Show in Elements", int(per[0][0]))
+        _side_button(mb, "Show in Elements", .Show_Elements, int(per[0][0]))
     }
 }
 
-@(private = "file")
+@(private)
 _side_node :: proc(v: ^Memory_View, mb: ^Mem_Builder, r: Mem_Row, end: int) {
     o := u32(r.id.id)
     _mb_header(mb, r.name, r.src, r.tags)
@@ -3774,7 +3661,7 @@ _side_node :: proc(v: ^Memory_View, mb: ^Mem_Builder, r: Mem_Row, end: int) {
     _mb_section(mb, "Allocated at", "live, blocks")
     _mb_kids(mb, _kids_of(v, r)[:])
     if r.freed_at < 0 {
-        _side_button(mb, "Show in Elements", int(o))
+        _side_button(mb, "Show in Elements", .Show_Elements, int(o))
     }
 }
 
@@ -3835,16 +3722,66 @@ _side_freed :: proc(v: ^Memory_View, mb: ^Mem_Builder, comp: string) {
     }
 }
 
-@(private = "file")
-_side_button :: proc(mb: ^Mem_Builder, caption: string, owner: int) {
+@(private)
+_side_button :: proc(mb: ^Mem_Builder, caption: string, kind: Mem_Hit_Kind, owner: int) {
     v := mb.v
     mb.y += 18
     w := text_width(&v.body_text, caption) + 20
     r := common.Rect{mb.left, mb.y, w, 24}
-    _mb_rect(mb, r, C_BTN, -5)
+    _mb_rect(mb, r, BTN_BG, -5)
     _mb_text(mb, r.x + 10, r.y + 5, caption, TEXT)
-    _mb_hit(mb, r, .Show_Elements, owner, 0, false)
+    _mb_hit(mb, r, kind, owner, 0, false)
     mb.y += 24
+}
+
+@(private = "file")
+_component_totals :: proc(v: ^Memory_View, end: int) -> []Mem_Row {
+    kept := slice.clone(v.rows[:], context.temp_allocator)
+    clear(&v.rows)
+    _rows_components(v, end, f64(max(v.window[1] - v.window[0] + 1, 1)), false)
+    totals := slice.clone(v.rows[:], context.temp_allocator)
+    clear(&v.rows)
+    append(&v.rows, ..kept)
+    return totals
+}
+
+@(private = "file")
+_side_largest :: proc(v: ^Memory_View, mb: ^Mem_Builder, end: int) {
+    totals := _component_totals(v, end)
+    if len(totals) == 0 {
+        return
+    }
+    slice.sort_by(totals, proc(a, b: Mem_Row) -> bool {
+        return a.retained > b.retained
+    })
+    _mb_section(mb, "Largest components", "retained")
+    room := mb.right - mb.left
+    bar_x := mb.left + room * 0.43
+    bar_w := room * 0.3
+    for r in totals[:min(len(totals), 5)] {
+        _mb_text(mb, mb.left, mb.y + 5, text_fit(&v.body_text, r.name, bar_x - mb.left - 8), TEXT)
+        share := f32(f64(max(r.retained, 0)) / f64(max(totals[0].retained, 1)))
+        _mb_rect(mb, {bar_x, mb.y + 10, max(bar_w * share, 2), 4}, C_SHARE, 2)
+        _mb_right(mb, mb.right, mb.y + 5, _fmt_b(f64(r.retained)), TEXT_DIM)
+        _mb_hit(mb, {mb.left - 6, mb.y, room + 12, 24}, .Component, 0, r.id.id)
+        mb.y += 24
+    }
+}
+
+@(private = "file")
+_side_mark_button :: proc(mb: ^Mem_Builder) {
+    v := mb.v
+    mb.y += 8
+    r := common.Rect{mb.left, mb.y, mb.right - mb.left, 26}
+    caption := "Mark this frame"
+    w := 18 + text_width(&v.body_text, caption) + 8 + 20
+    x := r.x + (r.w - w) * 0.5
+    _mb_rect(mb, r, BTN_BG, -5)
+    append(&v.side_items, Side_Item{kind = .Icon, rect = {x, r.y + 6, 13, 13}, color = TEXT, a = int(Icon_Kind.Flag)})
+    _mb_text(mb, x + 18, r.y + 6, caption, TEXT)
+    append(&v.side_items, Side_Item{kind = .Cap, rect = {x + w - 20, r.y + 4, 20, 18}, color = TEXT})
+    _mb_hit(mb, r, .Mark_Now, row = false)
+    mb.y += 26
 }
 
 @(private = "file")
@@ -3875,14 +3812,18 @@ _side_summary :: proc(v: ^Memory_View, mb: ^Mem_Builder, end: int) {
     mb.y += 4
     _mb_rect(mb, {mb.left, mb.y, mb.right - mb.left, 1}, LINE)
     mb.y += 5
-    _mb_text(mb, mb.left + 10, mb.y + 4, "Process private", TEXT)
-    _mb_right(mb, mb.right, mb.y + 4, _fmt_b(f64(t.private)), TEXT)
-    mb.y += 26
+    private := _fmt_b(f64(t.private))
+    _mb_text(mb, mb.left, mb.y + 4, "Process private", TEXT)
+    _mb_text(mb, mb.left + 0.45, mb.y + 4, "Process private", TEXT)
+    _mb_right(mb, mb.right, mb.y + 4, private, TEXT)
+    _mb_right(mb, mb.right + 0.45, mb.y + 4, private, TEXT)
+    mb.y += 22
 
-    _mb_section(mb, "Marks", "heap")
+    _side_largest(v, mb, end)
+
+    _mb_section(mb, "Marks", "heap" if len(v.marks) > 0 else "")
     if len(v.marks) == 0 {
-        _mb_text(mb, mb.left, mb.y + 4, "None. Press M to mark now.", TEXT_FAINT)
-        mb.y += 22
+        _mb_paragraph(mb, "Mark two moments to compare the heap between them.")
     }
     sorted := slice.clone(v.marks[:], context.temp_allocator)
     slice.sort_by(sorted, proc(p, q: Mark) -> bool {
@@ -3903,25 +3844,18 @@ _side_summary :: proc(v: ^Memory_View, mb: ^Mem_Builder, end: int) {
         _mb_hit(mb, row, .Mark, int(m.letter))
         mb.y += 22
     }
+    _side_mark_button(mb)
 
     if v.a.kind == .None {
         return
     }
     _mb_section(mb, "Grew most", _pair_name(v))
-    group := v.group
-    kept := slice.clone(v.rows[:], context.temp_allocator)
-    v.group = .Component
-    clear(&v.rows)
-    _rows_components(v, end, f64(max(v.window[1] - v.window[0] + 1, 1)))
-    grew := make([dynamic]Mem_Row, 0, len(v.rows), context.temp_allocator)
-    for r in v.rows {
+    grew := make([dynamic]Mem_Row, 0, 32, context.temp_allocator)
+    for r in _component_totals(v, end) {
         if r.retained - r.before > 0 {
             append(&grew, r)
         }
     }
-    v.group = group
-    clear(&v.rows)
-    append(&v.rows, ..kept)
     slice.sort_by(grew[:], proc(a, b: Mem_Row) -> bool {
         return a.retained - a.before > b.retained - b.before
     })
@@ -3950,8 +3884,7 @@ _mem_side_paint :: proc(v: ^Memory_View, r: common.Rect) {
         case .Rect:
             switch {
             case item.a == -5:
-                painter.rect(p, rect, C_BTN_HOVER if _hot(v, rect) else C_BTN, 5)
-                painter.border(p, rect, LINE, 1, 5)
+                painter.rect(p, rect, C_BTN_HOVER if _hot(v, rect) else BTN_BG, RADIUS_MD)
             case item.a < 0:
                 painter.border(p, rect, item.color, 1, f32(-item.a))
             case item.a > 0:
@@ -3961,6 +3894,10 @@ _mem_side_paint :: proc(v: ^Memory_View, r: common.Rect) {
             }
         case .Text:
             text_draw(_mb_batch(v, item.font), rect.x, rect.y, string(v.side_chars[item.text[0]:item.text[1]]), item.color, v.scale)
+        case .Icon:
+            icon_paint(&v.tools, p, Icon_Kind(item.a), rect, item.color)
+        case .Cap:
+            key_cap_paint(&v.tools, p, rect.x, rect.y + rect.h * 0.5, "M")
         }
     }
     text_flush(&v.title_text, p)
@@ -4002,6 +3939,8 @@ _mem_side_down :: proc(s: ^events.Event_Signal) {
         _pick(v, u8(h.value))
     case .Mark_Delete:
         _delete_mark(v, u8(h.value))
+    case .Mark_Now:
+        memory_mark_now(v)
     case .Show_Elements:
         if h.value > 0 && h.value < len(v.owners) && v.owners[h.value].alive {
             show_view(p, .Elements)

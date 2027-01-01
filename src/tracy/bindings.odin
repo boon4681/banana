@@ -4,7 +4,7 @@ package tracy
 import "core:c"
 
 when ODIN_OS == .Windows {
-	foreign import tracy "./libc/windows/tracy.lib"
+	foreign import tracy {"./libc/windows/tracy.lib", "system:oldnames.lib"}
 } else when ODIN_OS == .Darwin {
 	foreign import tracy "./libc/macos/libtracy.a"
 } else when ODIN_OS == .Linux {

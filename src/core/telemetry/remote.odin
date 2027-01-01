@@ -14,11 +14,12 @@ Live_Entry :: struct {
 }
 
 Remote_Tables :: struct {
-    sites:   [dynamic]Site,
-    owners:  [dynamic]Owner,
-    census:  map[Census_Key]Held,
-    stats:   Memory_Stats,
-    strings: map[string]string,
+    sites:     [dynamic]Site,
+    owners:    [dynamic]Owner,
+    census:    map[Census_Key]Held,
+    bad_frees: [dynamic]Bad_Free,
+    stats:     Memory_Stats,
+    strings:   map[string]string,
 }
 
 @(private)
@@ -39,6 +40,7 @@ remote_tables :: proc() -> ^Remote_Tables {
         _remote.sites = make([dynamic]Site, runtime.default_allocator())
         _remote.owners = make([dynamic]Owner, runtime.default_allocator())
         _remote.census = make(map[Census_Key]Held, runtime.default_allocator())
+        _remote.bad_frees = make([dynamic]Bad_Free, runtime.default_allocator())
         _remote.strings = make(map[string]string, runtime.default_allocator())
     }
     return _remote
@@ -54,6 +56,7 @@ remote_drop :: proc() {
     delete(t.sites)
     delete(t.owners)
     delete(t.census)
+    delete(t.bad_frees)
     free(t)
 }
 

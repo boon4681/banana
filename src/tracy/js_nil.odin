@@ -1,9 +1,19 @@
 #+build js
 package tracy
 
+import "core:mem"
+
 TRACY_ENABLE    :: false
 TRACY_AUTO      :: false
 TRACY_CALLSTACK :: i32(0)
+BACKTRACE       :: false
+
+@(require_results)
+init :: proc(app_name := "", backing := context.allocator) -> mem.Allocator {
+	return backing
+}
+
+destroy :: proc() {}
 
 ZoneCtx :: struct {}
 

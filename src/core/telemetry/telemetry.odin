@@ -592,6 +592,7 @@ capture_limit_set :: proc(on: bool) {
 }
 
 capture_clear :: proc() {
+    _bad_frees_clear()
     sync.mutex_lock(&_store.mu)
     defer sync.mutex_unlock(&_store.mu)
     s := &_store

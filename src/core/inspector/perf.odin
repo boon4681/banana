@@ -15,21 +15,19 @@ import "src:core/text"
 import "src:ui/box"
 import "src:ui/scroll_area"
 
-BAR_H           :: SUB_BAR_H
-BANNER_H        :: f32(30)
-STRIP_HEAD_H    :: f32(28)
+STRIP_HEAD_H    :: f32(32)
 STRIP_BODY_H    :: f32(124)
-STRIP_AX        :: f32(10)
-STRIP_TOP       :: f32(6)
-STRIP_BOT       :: f32(20)
+STRIP_AX        :: f32(52)
+STRIP_AXR       :: f32(12)
+STRIP_TOP       :: f32(10)
+STRIP_BOT       :: f32(24)
 BAR_W_DEFAULT   :: f32(6)
 BAR_W_MAX       :: f32(48)
 CRUMB_H         :: f32(30)
 RULER_H         :: f32(22)
 FRAME_LANE_H    :: f32(18)
-MEM_LANE_H      :: f32(44)
+MEM_LANE_H      :: f32(28)
 LANE_H          :: f32(18)
-HINT_H          :: f32(24)
 SIDE_ROW_H      :: f32(22)
 SIDE_REFRESH    :: f32(0.5)
 SUMMARY_FRAMES  :: 600
@@ -50,17 +48,15 @@ SPARK_H         :: f32(16)
 STRIP_CEILINGS  :: [?]f64{16_666_667, 33_333_333, 50_000_000, 100_000_000, 200_000_000, 500_000_000, 1e9, 2e9, 5e9}
 
 C_OVER      :: DANGER
-C_TRACK     :: SURFACE_WELL
 C_TIP       :: SURFACE_TIP
 C_RANGE     :: Color{138, 180, 248, 18}
 C_REC       :: REC_BG
-C_REC_EDGE  :: REC_EDGE
-C_BTN       :: BTN_BG
 C_BTN_HOVER :: BTN_HOVER
 C_HEAP      :: SUCCESS
 C_PRIVATE   :: Color{246, 178, 107, 255}
 C_OTHER     :: Color{95, 99, 104, 255}
 C_CAPTURE   :: Color{174, 160, 230, 255}
+C_AXIS      :: Color{48, 50, 54, 255}
 C_TAG_BG    :: Color{27, 28, 31, 204}
 
 Part :: enum {
@@ -181,16 +177,10 @@ Call :: struct {
 
 Hit_Kind :: enum u8 {
     None,
-    Record,
-    Clear,
-    Limit,
-    Unlimit,
-    Follow,
     Part,
     Unzone,
     Crumb_Frame,
     Crumb_Call,
-    Memory_Lane,
     Frame,
     Zone,
     Fold,
@@ -235,6 +225,8 @@ Side_Item_Kind :: enum u8 {
     Dots,
     Caret,
     Spark,
+    Icon,
+    Cap,
 }
 
 Memory_Series :: enum u8 {
@@ -333,7 +325,8 @@ Perf_View :: struct {
     tl_hover:    Timeline_Hit,
     side_hover:  Hit,
 
-    bar_hits:   [dynamic]Hit,
+    tools:      Tools,
+    popup:      ^Painted,
     strip_hits: [dynamic]Hit,
     crumb_hits: [dynamic]Hit,
     side_hits:  [dynamic]Hit,
@@ -382,6 +375,7 @@ perf_build :: proc(v: ^Perf_View, font: ^text.Font_Set) -> ^box.Box {
     text_batch_init(&v.title_text, font, SIDE_TITLE_SIZE)
     text_batch_init(&v.flame_text, font, FONT_SIZE_SM)
     text_batch_init(&v.tip_text, font, FONT_SIZE)
+    tools_init(&v.tools, &v.small_text, &v.body_text, &v.title_text)
 
     main := box.New({}, "perf-main")
     main->style()->
@@ -414,7 +408,7 @@ perf_build :: proc(v: ^Perf_View, font: ^text.Font_Set) -> ^box.Box {
     v.timeline->on(events.MOUSE_UP_EVENT, _timeline_up)
     v.timeline->on(events.MOUSE_WHEEL_EVENT, _timeline_wheel)
 
-    main->add(v.bar, divider(false), v.strip, v.timeline)
+    main->add(v.bar, v.strip, v.timeline)
 
     edge := box.New({background = LINE}, "perf-split")
     edge->style()->set_width(1)->set_flex_shrink(0)->set_height(100, node.percent)
@@ -444,7 +438,19 @@ perf_build :: proc(v: ^Perf_View, font: ^text.Font_Set) -> ^box.Box {
         set_height(100, node.percent)->
         set_pointer_events(.None)
 
-    v.root->add(main, edge, v.side_back, tips)
+    v.popup = _painted("perf-popup", v, _popup_paint)
+    v.popup.z_index = OVERLAY_Z + 1
+    v.popup.creates_stacking_context = true
+    v.popup->style()->
+        set_position(.Absolute)->
+        set_left(0)->
+        set_top(0)->
+        set_width(100, node.percent)->
+        set_height(100, node.percent)->
+        set_display(.None)
+    v.popup->on(events.MOUSE_DOWN_EVENT, _popup_down)
+
+    v.root->add(main, edge, v.side_back, tips, v.popup)
     return v.root
 }
 
@@ -454,7 +460,7 @@ perf_destroy :: proc(v: ^Perf_View) {
     text_batch_destroy(&v.title_text)
     text_batch_destroy(&v.flame_text)
     text_batch_destroy(&v.tip_text)
-    delete(v.bar_hits)
+    tools_destroy(&v.tools)
     delete(v.strip_hits)
     delete(v.crumb_hits)
     delete(v.side_hits)
@@ -462,7 +468,6 @@ perf_destroy :: proc(v: ^Perf_View) {
     delete(v.side_chars)
     delete(v.collapsed)
     delete(v.owners)
-    v.bar_hits = nil
     v.strip_hits = nil
     v.crumb_hits = nil
     v.side_hits = nil
@@ -491,6 +496,17 @@ _owner_component :: proc(v: ^Perf_View, owner: u32) -> (comp_id: u32, name: stri
     return 0, ""
 }
 
+@(private)
+_zone_name :: proc(zone: telemetry.Zone) -> string {
+    words := strings.split(fmt.tprint(zone), "_", context.temp_allocator)
+    for &word in words[1:] {
+        if strings.to_upper(word, context.temp_allocator) != word {
+            word = strings.to_lower(word, context.temp_allocator)
+        }
+    }
+    return strings.join(words, " ", context.temp_allocator)
+}
+
 @(private = "file")
 _zone_label :: proc(v: ^Perf_View, zone: telemetry.Zone, owner: u32) -> string {
     if zone == .Component {
@@ -498,7 +514,7 @@ _zone_label :: proc(v: ^Perf_View, zone: telemetry.Zone, owner: u32) -> string {
             return cname
         }
     }
-    return fmt.tprintf("%v", zone)
+    return _zone_name(zone)
 }
 
 @(private = "file")
@@ -507,9 +523,9 @@ _event_bar_label :: proc(v: ^Perf_View, e: telemetry.Event) -> string {
         return _zone_label(v, e.zone, e.owner)
     }
     if _, cname := _owner_component(v, e.owner); cname != "" {
-        return fmt.tprintf("%v (%s)", e.zone, cname)
+        return fmt.tprintf("%s (%s)", _zone_name(e.zone), cname)
     }
-    return fmt.tprintf("%v", e.zone)
+    return _zone_name(e.zone)
 }
 
 @(private = "file")
@@ -531,6 +547,9 @@ _owner_source :: proc(v: ^Perf_View, owner: u32) -> string {
 
 perf_show :: proc(v: ^Perf_View, shown: bool) {
     v.root->style()->set_display(.Flex if shown else .None)
+    if !shown {
+        _popup(v, .None)
+    }
 }
 
 @(private = "file")
@@ -738,7 +757,7 @@ _changed :: proc(v: ^Perf_View) {
 _strip_plot :: proc(v: ^Perf_View) -> common.Rect {
     r := v.strip.rect
     top := r.y + STRIP_HEAD_H + STRIP_TOP
-    return {r.x + STRIP_AX, top, max(r.w - STRIP_AX * 2, 1), max(r.y + r.h - STRIP_BOT - top, 1)}
+    return {r.x + STRIP_AX, top, max(r.w - STRIP_AX - STRIP_AXR, 1), max(r.y + r.h - STRIP_BOT - top, 1)}
 }
 
 @(private)
@@ -797,7 +816,7 @@ _apply_follow :: proc(v: ^Perf_View) {
 @(private)
 _canvas :: proc(v: ^Perf_View) -> common.Rect {
     r := v.timeline.rect
-    return {r.x, r.y + CRUMB_H, r.w, max(r.h - CRUMB_H - HINT_H, 1)}
+    return {r.x, r.y + CRUMB_H, r.w, max(r.h - CRUMB_H, 1)}
 }
 
 @(private)
@@ -948,6 +967,8 @@ _zoom_to_call :: proc(v: ^Perf_View, c: Call) {
 
 perf_escape :: proc(v: ^Perf_View) {
     switch {
+    case v.tools.popup != .None:
+        _popup(v, .None)
     case v.stack_len > 0:
         v.stack_len -= 1
         top := v.stack[v.stack_len]
@@ -1015,8 +1036,13 @@ perf_step_frame :: proc(v: ^Perf_View, step: int) {
     _select_frame(v, at, .Set)
 }
 
-perf_key :: proc(v: ^Perf_View, key: events.Key) -> bool {
+perf_key :: proc(v: ^Perf_View, key: events.Key, mods: events.Mods = {}) -> bool {
     #partial switch key {
+    case .Slash:
+        if .Shift not_in mods {
+            return false
+        }
+        _popup(v, .Keys)
     case .F:
         if v.has_call {
             _zoom_to_call(v, v.call)
@@ -1111,7 +1137,7 @@ _double :: proc(v: ^Perf_View, x: f32) -> bool {
 
 @(private)
 _hover :: proc(v: ^Perf_View, r: common.Rect) -> bool {
-    return v.drag.kind == .None && common.rect_intersect(r, v.mouse.x, v.mouse.y)
+    return v.drag.kind == .None && v.tools.popup == .None && common.rect_intersect(r, v.mouse.x, v.mouse.y)
 }
 
 @(private)
@@ -1126,123 +1152,33 @@ _check :: proc(p: painter.Painter, x, y: f32, color: Color, on: bool) {
 }
 
 @(private = "file")
-_toggle :: proc(v: ^Perf_View, p: painter.Painter, b: ^Text_Batch, hits: ^[dynamic]Hit, x, cy: f32, caption: string, color: Color, on: bool, kind: Hit_Kind, value := 0, strike := true) -> f32 {
-    scale := v.scale
-    w := 5 + 12 + 5 + text_width(b, caption) + 7
+_legend_part :: proc(v: ^Perf_View, p: painter.Painter, b: ^Text_Batch, x, cy: f32, part: Part) -> f32 {
+    caption := PART_NAME[part]
+    color := ZONE_COLOR[PART_ZONE[part]]
+    on := v.part_on[part]
+    w := text_width(b, caption) + 24
     rect := common.Rect{x, cy - 10, w, 20}
     hot := _hover(v, rect)
     if hot {
-        painter.rect(p, rect, ROW_HOVER, 4)
+        painter.rect(p, rect, ROW_HOVER, RADIUS_MD)
     }
-    _check(p, x + 5, cy - 6, color, on)
+    if on {
+        painter.rect(p, {x + 5, cy - 4, 8, 8}, color, 2)
+    } else {
+        painter.border(p, {x + 5, cy - 4, 8, 8}, C_OTHER, 1, 2)
+    }
     ink := TEXT if hot else (TEXT_DIM if on else TEXT_FAINT)
-    text_draw(b, x + 22, cy - b.size * 0.62, caption, ink, scale)
-    if !on && strike {
-        painter.rect(p, {x + 22, math.round(cy), text_width(b, caption), 1}, ink)
+    text_draw(b, x + 18, _text_y(b, cy), caption, ink, v.scale)
+    if !on {
+        painter.rect(p, {x + 18, math.round(cy), text_width(b, caption), 1}, ink)
     }
-    _hit_add(hits, rect, kind, value)
-    return w
-}
-
-@(private = "file")
-_button :: proc(v: ^Perf_View, p: painter.Painter, b: ^Text_Batch, hits: ^[dynamic]Hit, x, cy: f32, caption: string, kind: Hit_Kind, enabled: bool, fill := C_BTN, edge := LINE, lead: f32 = 0) -> f32 {
-    w := text_width(b, caption) + 18 + lead
-    rect := common.Rect{x, cy - 11, w, 22}
-    hot := enabled && _hover(v, rect)
-    painter.rect(p, rect, C_BTN_HOVER if hot && fill == C_BTN else fill, RADIUS_MD)
-    painter.border(p, rect, edge, 1, RADIUS_MD)
-    text_draw(b, x + 9 + lead, cy - b.size * 0.62, caption, TEXT if enabled else TEXT_FAINT, v.scale)
-    if enabled {
-        _hit_add(hits, rect, kind)
-    }
+    _hit_add(&v.strip_hits, rect, .Part, int(part))
     return w
 }
 
 @(private = "file")
 _bar_paint :: proc(v: ^Perf_View, r: common.Rect) {
-    p := painter.get()
-    b := &v.body_text
-    clear(&v.bar_hits)
-    painter.rect(p, {r.x, r.y, r.w, BAR_H}, PANEL)
-    painter.push_clip(p, r, .Scissor)
-    defer painter.pop_clip(p)
-    cy := r.y + BAR_H * 0.5
-    x := r.x + 10
-
-    recording := v.info.capturing
-    rec_x := x
-    if recording {
-        x += _button(v, p, b, &v.bar_hits, x, cy, "Stop", .Record, true, C_REC, C_REC_EDGE, 14) + 8
-    } else {
-        x += _button(v, p, b, &v.bar_hits, x, cy, "Record", .Record, true, lead = 14) + 8
-    }
-    text_flush(b, p)
-    if recording {
-        painter.rect(p, {rec_x + 10, cy - 4, 8, 8}, TEXT, 1)
-    } else {
-        painter.rect(p, {rec_x + 10, cy - 4, 8, 8}, C_OVER, 4)
-    }
-    x += _button(v, p, b, &v.bar_hits, x, cy, "Clear", .Clear, v.count > 0) + 14
-
-    ty := cy - b.size * 0.62
-    stat :: proc(v: ^Perf_View, b: ^Text_Batch, x: ^f32, ty: f32, value, unit: string) {
-        text_draw(b, x^, ty, value, TEXT, v.scale)
-        x^ += text_width(b, value)
-        if unit != "" {
-            text_draw(b, x^, ty, unit, TEXT_DIM, v.scale)
-            x^ += text_width(b, unit)
-        }
-        x^ += 14
-    }
-    from, to := _data_bounds(v)
-    frames := fmt.tprintf("%d", v.count)
-    duration := _fmt_t(to - from) if v.count > 0 else "0 s"
-    size := _bytes(v.info.bytes)
-    of := " of 2 GB" if v.info.limited else ""
-    toggle_w := 5 + 12 + 5 + text_width(b, "2 GB limit") + 7 + 8
-    follow_w := 5 + 12 + 5 + text_width(b, "Follow live") + 7
-    room := r.x + r.w - 10 - follow_w - 12 - x - toggle_w - (text_width(b, size) + text_width(b, of) + 14)
-    show_frames_w := text_width(b, frames) + text_width(b, " frames") + 14
-    show_time_w := text_width(b, duration) + 14
-    show_track := v.info.limited && room >= show_frames_w + show_time_w + 88
-    show_time := room >= show_frames_w + show_time_w
-    show_frames := room >= show_frames_w
-    if show_frames {
-        stat(v, b, &x, ty, frames, " frames")
-    }
-    if show_time {
-        stat(v, b, &x, ty, duration, "")
-    }
-    if show_track {
-        track := common.Rect{x, cy - 2.5, 80, 5}
-        painter.rect(p, track, LINE, 2.5)
-        share := min(f32(f64(v.info.bytes) / f64(telemetry.CAPTURE_LIMIT)), 1)
-        if share > 0 {
-            painter.rect(p, {track.x, track.y, max(track.w * share, 2), track.h}, C_OVER if share > 0.9 else BTN_ON, 2.5)
-        }
-        x += 88
-    }
-    stat(v, b, &x, ty, size, of)
-    x += _toggle(v, p, b, &v.bar_hits, x, cy, "2 GB limit", ACCENT, v.info.limited, .Limit, strike = false) + 8
-
-    _toggle(v, p, b, &v.bar_hits, max(x, r.x + r.w - follow_w - 10), cy, "Follow live", ACCENT, v.follow, .Follow, strike = false)
-    text_flush(b, p)
-
-    if v.info.limit_hit {
-        band := common.Rect{r.x, r.y + BAR_H, r.w, BANNER_H}
-        painter.rect(p, band, C_REC)
-        painter.rect(p, {band.x, band.y, band.w, 1}, C_REC_EDGE)
-        bcy := band.y + BANNER_H * 0.5
-        clear_w := text_width(b, "Clear") + 18
-        unlim_w := text_width(b, "Remove limit") + 18
-        right_x := band.x + band.w - 10 - clear_w
-        _button(v, p, b, &v.bar_hits, right_x, bcy, "Clear", .Clear, true, C_REC, C_REC_EDGE)
-        right_x -= unlim_w + 8
-        _button(v, p, b, &v.bar_hits, right_x, bcy, "Remove limit", .Unlimit, true, C_REC, C_REC_EDGE)
-        caption := "Recording stopped at the 2 GB limit."
-        text_draw(b, band.x + 12, bcy - b.size * 0.62, text_fit(b, caption, max(right_x - band.x - 20, 0)), Color{246, 199, 194, 255}, v.scale)
-        text_flush(b, p)
-    }
+    tools_bar_paint(&v.tools, r, {info = v.info, count = v.count, follow = v.follow})
 }
 
 @(private = "file")
@@ -1252,12 +1188,18 @@ _bar_down :: proc(s: ^events.Event_Signal) {
     if p == nil || e == nil || e.button != 0 {
         return
     }
-    v := &p.perf
-    h, ok := _hit_find(v.bar_hits[:], e.x, e.y)
+    h, ok := tool_at(p.perf.tools.hits[:], e.x, e.y)
     if !ok {
         return
     }
-    #partial switch h.kind {
+    _run_tool(&p.perf, h.tool)
+    events.stop_propagation(s)
+    events.prevent_default(s)
+}
+
+@(private = "file")
+_run_tool :: proc(v: ^Perf_View, tool: Tool) {
+    #partial switch tool {
     case .Record:
         perf_toggle_record(v)
     case .Clear:
@@ -1276,9 +1218,84 @@ _bar_down :: proc(s: ^events.Event_Signal) {
         } else {
             perf_go_live(v)
         }
+    case .Whole:
+        perf_whole_recording(v)
+    case .Settings:
+        _popup(v, .Settings)
+    case .Keys:
+        _popup(v, .Keys)
+    case .Close:
+        _popup(v, .None)
+    case .Memory_Lane:
+        v.memory_on = !v.memory_on
+        _clamp_scroll(v)
+    }
+}
+
+@(private = "file")
+_popup :: proc(v: ^Perf_View, popup: Tool_Popup) {
+    tools_toggle(&v.tools, popup)
+    v.drag = {}
+    if v.popup != nil {
+        v.popup->style()->set_display(.None if v.tools.popup == .None else .Flex)
+    }
+}
+
+PERF_KEYS_RECORDING := [?]Key_Row{
+    {"Record or stop", {"Space", ""}},
+    {"Show whole recording", {"Home", ""}},
+    {"Follow live", {"End", ""}},
+}
+
+PERF_KEYS_VIEW := [?]Key_Row{
+    {"Zoom", {"Wheel", ""}},
+    {"Pan", {"Shift", "Wheel"}},
+    {"Select a range", {"Drag", ""}},
+}
+
+PERF_KEYS_SELECTION := [?]Key_Row{
+    {"Previous or next frame", {"left", "right"}},
+    {"Fit the selection", {"F", ""}},
+    {"Zoom to a call", {"Double-click", ""}},
+}
+
+PERF_KEYS_GENERAL := [?]Key_Row{
+    {"Step back, then clear selection", {"Esc", ""}},
+    {"Show this sheet", {"?", ""}},
+}
+
+@(private = "file")
+_popup_paint :: proc(v: ^Perf_View, r: common.Rect) {
+    switch v.tools.popup {
+    case .None:
+    case .Settings:
+        settings := [?]Setting{
+            {"Recording", "Stop at 2 GB", "Recording stops when the capture is full.", .Limit, v.info.limited},
+            {"Timeline", "Show the memory lane", "Draws heap and process private above the calls.", .Memory_Lane, v.memory_on},
+        }
+        settings_paint(&v.tools, r, settings[:], inspector_cost_ms(v.count))
+    case .Keys:
+        left := [?]Key_Group{{"Recording", PERF_KEYS_RECORDING[:]}, {"Frames and timeline", PERF_KEYS_VIEW[:]}}
+        right := [?]Key_Group{{"Selection", PERF_KEYS_SELECTION[:]}, {"General", PERF_KEYS_GENERAL[:]}}
+        keys_paint(&v.tools, r, {left[:], right[:]})
+    }
+}
+
+@(private = "file")
+_popup_down :: proc(s: ^events.Event_Signal) {
+    p := _panel
+    e := cast(^events.Mouse_Data)s.data
+    if p == nil || e == nil {
+        return
     }
     events.stop_propagation(s)
     events.prevent_default(s)
+    h, ok := tool_at(p.perf.tools.popup_hits[:], e.x, e.y)
+    if !ok || e.button != 0 {
+        _popup(&p.perf, .None)
+        return
+    }
+    _run_tool(&p.perf, h.tool)
 }
 
 @(private = "file")
@@ -1286,55 +1303,36 @@ _strip_head :: proc(v: ^Perf_View, p: painter.Painter, r: common.Rect) {
     b := &v.body_text
     clear(&v.strip_hits)
     cy := r.y + STRIP_HEAD_H * 0.5
-    ty := cy - b.size * 0.62
-    text_draw(b, r.x + 10, ty, "Frames", TEXT, v.scale)
-    left := r.x + 10 + text_width(b, "Frames") + 14
+    ty := _text_y(b, cy)
+    text_strong(b, r.x + 12, ty, "Frames", TEXT, v.scale)
+    left := r.x + 12 + text_width(b, "Frames") + 10
+    for part in Part {
+        left += _legend_part(v, p, b, left, cy, part)
+    }
+    left += 10
 
-    right := r.x + r.w - 10
+    right := r.x + r.w - 12
     if zone, ok := _hi_zone(v); ok {
-        caption := fmt.tprintf("%v per frame", zone)
-        w := 13 + text_width(b, caption)
-        if v.has_zone {
-            w += 16
+        caption := fmt.tprintf("%s per frame", _zone_name(zone))
+        x := right - text_width(b, caption) - 13 - (16 if v.has_zone else 0)
+        if x < left {
+            text_flush(b, p)
+            return
         }
-        x := right - w
         painter.rect(p, {x, cy - 4, 8, 8}, ZONE_COLOR[zone], 2)
         text_draw(b, x + 13, ty, caption, TEXT, v.scale)
         if v.has_zone {
-            ux := x + 13 + text_width(b, caption) + 6
-            rect := common.Rect{ux - 3, cy - 9, 16, 18}
-            text_draw(b, ux, ty, "x", TEXT if _hover(v, rect) else TEXT_DIM, v.scale)
+            rect := common.Rect{right - 13, cy - 9, 16, 18}
+            text_draw(b, right - 10, ty, "x", TEXT if _hover(v, rect) else TEXT_DIM, v.scale)
             _hit_add(&v.strip_hits, rect, .Unzone)
         }
-        right = x - 14
     } else {
-        widths: [Part]f32
-        total := f32(0)
-        for part in Part {
-            widths[part] = 5 + 12 + 5 + text_width(b, PART_NAME[part]) + 7
-            total += widths[part] + 4
-        }
-        x := right - total
-        for part in Part {
-            _toggle(v, p, b, &v.strip_hits, x, cy, PART_NAME[part], ZONE_COLOR[PART_ZONE[part]], v.part_on[part], .Part, int(part))
-            x += widths[part] + 4
-        }
-        right -= total + 14
-    }
-    for hint in ([3]string{"Wheel: zoom   Shift+wheel or right-drag: pan   Click: open frame   Drag: open several frames", "Wheel: zoom   Shift+wheel: pan   Click: open frame", "Wheel: zoom"}) {
+        hint := "Drag to select frames"
         if left + text_width(b, hint) <= right {
-            text_draw(b, left, ty, hint, TEXT_FAINT, v.scale)
-            break
+            text_draw(b, right - text_width(b, hint), ty, hint, TEXT_FAINT, v.scale)
         }
     }
     text_flush(b, p)
-}
-
-@(private = "file")
-_tag :: proc(v: ^Perf_View, p: painter.Painter, b: ^Text_Batch, x, y: f32, caption: string, color: Color) {
-    w := text_width(b, caption) + 8
-    painter.rect(p, {x, y, w, 14}, C_TAG_BG)
-    text_draw(b, x + 4, y + 1, caption, color, v.scale)
 }
 
 @(private = "file")
@@ -1343,13 +1341,14 @@ _strip_paint :: proc(v: ^Perf_View, r: common.Rect) {
     painter.push_clip(p, r, .Scissor)
     defer painter.pop_clip(p)
     _strip_head(v, p, r)
+    painter.rect(p, {r.x, r.y + r.h - 1, r.w, 1}, LINE)
     b := &v.small_text
     plot := _strip_plot(v)
     base := plot.y + plot.h
-    painter.rect(p, plot, C_TRACK)
     if v.count == 0 {
+        painter.rect(p, {plot.x, base, plot.w, 1}, LINE)
         caption := "Waiting for frames" if v.info.capturing else "Press Record (Space) to capture frames"
-        text_draw(&v.body_text, plot.x + (plot.w - text_width(&v.body_text, caption)) * 0.5, plot.y + plot.h * 0.5 - 6, caption, TEXT_FAINT, v.scale)
+        text_draw(&v.body_text, r.x + (r.w - text_width(&v.body_text, caption)) * 0.5, plot.y + plot.h * 0.5 - 6, caption, TEXT_FAINT, v.scale)
         text_flush(&v.body_text, p)
         return
     }
@@ -1394,42 +1393,13 @@ _strip_paint :: proc(v: ^Perf_View, r: common.Rect) {
     y_of :: proc(base, h: f32, ns, ceiling: f64) -> f32 {
         return base - f32(min(ns, ceiling) / ceiling) * h
     }
-
-    hz, has_hz := _hi_zone(v)
-    bw := v.bar_w if wide else 1
-    gap := f32(1) if v.bar_w >= 4 else 0
-    painter.push_clip(p, plot, .Scissor)
-    for i in columns {
-        x := _strip_x(v, i) if wide else plot.x + math.floor(f32(f64(i) - v.strip_start) * v.bar_w)
-        f := _frame_of(i)
-        y := base
-        for part in Part {
-            if !v.part_on[part] {
-                continue
-            }
-            h := f32(part_ns(f, part) / ceiling) * plot.h
-            if h <= 0 {
-                continue
-            }
-            color := ZONE_COLOR[PART_ZONE[part]]
-            if has_hz {
-                color = _mix(color, C_TRACK, 0.72)
-            }
-            painter.rect(p, {x, y - h, bw - gap, h}, color)
-            y -= h
-        }
-        if has_hz {
-            h := f32(min(f64(f.zones[hz].ns), ceiling) / ceiling) * plot.h
-            if h > 0 {
-                painter.rect(p, {x, base - h, bw - gap, h}, ZONE_COLOR[hz])
-            }
-        } else if work_ns(f) > BUDGET_NS {
-            painter.rect(p, {x, y_of(base, plot.h, _visible_work(v, f), ceiling) - 2, bw - gap, 2}, C_OVER)
-        }
+    painter.rect(p, plot, SURFACE_WELL)
+    for share in ([3]f64{0, 0.5, 1}) {
+        y := math.round(y_of(base, plot.h, ceiling * share, ceiling))
+        painter.rect(p, {plot.x, y, plot.w, 1}, C_AXIS)
+        caption := "0" if share == 0 else _ceiling_text(ceiling * share)
+        text_draw(b, plot.x - 8 - text_width(b, caption), _text_y(b, y), caption, TEXT_FAINT, v.scale)
     }
-
-    budget_y := math.round(y_of(base, plot.h, BUDGET_NS, ceiling))
-    painter.rect(p, {plot.x, budget_y, plot.w, 1}, Color{242, 139, 130, 140})
 
     va, vb := v.view.start, v.view.start + v.view.span
     j0 := max(0, _lower_start(v, va) - 1)
@@ -1449,7 +1419,45 @@ _strip_paint :: proc(v: ^Perf_View, r: common.Rect) {
     }
     cx0, cx1 := max(plot.x, bx0), min(plot.x + plot.w, bx1)
     if cx1 > cx0 {
-        painter.rect(p, {cx0, plot.y, cx1 - cx0, plot.h}, Color{255, 255, 255, 5})
+        painter.rect(p, {cx0, plot.y - 4, cx1 - cx0, plot.h + 4}, Color{255, 255, 255, 5})
+    }
+
+    hz, has_hz := _hi_zone(v)
+    bw := v.bar_w if wide else 1
+    gap := f32(1) if v.bar_w >= 4 else 0
+    painter.push_clip(p, {plot.x, plot.y - 4, plot.w, plot.h + 4}, .Scissor)
+    for i in columns {
+        x := _strip_x(v, i) if wide else plot.x + math.floor(f32(f64(i) - v.strip_start) * v.bar_w)
+        f := _frame_of(i)
+        y := base
+        for part in Part {
+            if !v.part_on[part] {
+                continue
+            }
+            h := f32(part_ns(f, part) / ceiling) * plot.h
+            if h <= 0 {
+                continue
+            }
+            color := ZONE_COLOR[PART_ZONE[part]]
+            if has_hz {
+                color = _mix(color, SURFACE_WELL, 0.72)
+            }
+            painter.rect(p, {x, y - h, bw - gap, h}, color)
+            y -= h
+        }
+        if has_hz {
+            h := f32(min(f64(f.zones[hz].ns), ceiling) / ceiling) * plot.h
+            if h > 0 {
+                painter.rect(p, {x, base - h, bw - gap, h}, ZONE_COLOR[hz])
+            }
+        } else if work_ns(f) > BUDGET_NS {
+            painter.rect(p, {x, y_of(base, plot.h, _visible_work(v, f), ceiling) - 2, bw - gap, 2}, C_OVER)
+        }
+    }
+
+    budget_y := math.round(y_of(base, plot.h, BUDGET_NS, ceiling))
+    for x := plot.x; x < plot.x + plot.w; x += 7 {
+        painter.rect(p, {x, budget_y, 4, 1}, Color{242, 139, 130, 140})
     }
     if v.drag.kind == .Strip_Select && v.drag.moved {
         a, z := min(v.drag.f0, v.drag.f1), max(v.drag.f0, v.drag.f1)
@@ -1462,24 +1470,24 @@ _strip_paint :: proc(v: ^Perf_View, r: common.Rect) {
     if v.strip_hover >= 0 {
         painter.rect(p, {_strip_x(v, v.strip_hover), plot.y, max(v.bar_w, 1), plot.h}, Color{255, 255, 255, 8})
     }
-    _tag(v, p, b, plot.x + 2, plot.y + 2, _ceiling_text(ceiling), TEXT_DIM)
-    if budget_y - plot.y > 22 && base - budget_y > 10 {
-        _tag(v, p, b, plot.x + 2, budget_y - 14, "16.6", C_OVER)
-    }
+    budget := "16.6 ms budget"
+    budget_w := text_width(b, budget)
+    budget_cy := budget_y - 8 if budget_y - plot.y > 12 else budget_y + 9
+    painter.rect(p, {plot.x + plot.w - budget_w - 6, budget_cy - 7, budget_w + 6, 14}, C_TAG_BG, RADIUS_SM)
+    text_draw(b, plot.x + plot.w - budget_w - 2, _text_y(b, budget_cy), budget, C_OVER, v.scale)
     text_flush(b, p)
     painter.pop_clip(p)
     if cx1 > cx0 {
-        painter.rect(p, {cx0, base + 1, cx1 - cx0, 2}, BTN_ON)
+        painter.rect(p, {cx0, base, cx1 - cx0, 2}, ACCENT)
     }
 
     step := max(1, int(_nice_step(f64(80 / v.bar_w))))
     for k := (i0 + step - 1) / step * step; k < i1; k += step {
-        x := _strip_x(v, k)
-        if x < plot.x + 10 || x > plot.x + plot.w - 10 {
+        x := _strip_x(v, k) + bw * 0.5
+        if x > plot.x + plot.w - 10 {
             continue
         }
-        painter.rect(p, {x, base + 4, 1, 3}, TEXT_FAINT)
-        caption := fmt.tprintf("%d", k)
+        caption := _fmt_n(k)
         text_draw(b, x - text_width(b, caption) * 0.5, base + 7, caption, TEXT_FAINT, v.scale)
     }
     text_flush(b, p)
@@ -1488,9 +1496,16 @@ _strip_paint :: proc(v: ^Perf_View, r: common.Rect) {
 @(private = "file")
 _ceiling_text :: proc(ns: f64) -> string {
     if ns >= 1e9 {
-        return fmt.tprintf("%.0f s", ns / 1e9)
+        return fmt.tprintf("%g s", ns / 1e9)
     }
-    return fmt.tprintf("%.1f ms", math.round(ns / 1e5) / 10)
+    if abs(ns - BUDGET_NS) < 1 {
+        return "16.6 ms"
+    }
+    tenths := math.round(ns / 1e5)
+    if math.mod(tenths, 10) == 0 {
+        return fmt.tprintf("%.0f ms", tenths / 10)
+    }
+    return fmt.tprintf("%.1f ms", tenths / 10)
 }
 
 @(private = "file")
@@ -1681,9 +1696,6 @@ _timeline_down :: proc(s: ^events.Event_Signal) {
             return
         }
         #partial switch h.kind {
-        case .Memory_Lane:
-            v.memory_on = !v.memory_on
-            _clamp_scroll(v)
         case .Crumb_Frame:
             if v.sel_frame >= 0 {
                 v.has_call = false
@@ -1834,40 +1846,18 @@ _mix :: proc(c, to: Color, t: f32) -> Color {
 }
 
 @(private = "file")
+_ink_on :: proc(c: Color) -> Color {
+    light := f32(c.r) * 0.3 + f32(c.g) * 0.59 + f32(c.b) * 0.11
+    return ON_BAND if light > 110 else TEXT
+}
+
+@(private = "file")
 _timeline_paint :: proc(v: ^Perf_View, r: common.Rect) {
     p := painter.get()
     painter.push_clip(p, r, .Scissor)
     defer painter.pop_clip(p)
     _paint_crumbs(v, p, r)
     painter.rect(p, {r.x, r.y + CRUMB_H - 1, r.w, 1}, LINE)
-
-    hy := r.y + r.h - HINT_H
-    painter.rect(p, {r.x, hy, r.w, HINT_H}, SURFACE_WELL)
-    painter.rect(p, {r.x, hy, r.w, 1}, LINE)
-    hints := [?]string{
-        "Wheel: zoom",
-        "Right-drag: pan",
-        "Left-drag: measure",
-        "Click: select",
-        "Double-click: zoom",
-        "Esc: back",
-        "F: fit",
-        "Left/Right: frame",
-        "End: live",
-        "Home: all",
-        "Space: record",
-    }
-    hx := r.x + 10
-    hmax := r.x + r.w - 10
-    for item, idx in hints {
-        sep := f32(14) if idx > 0 else f32(0)
-        iw := text_width(&v.small_text, item)
-        if hx + sep + iw > hmax do break
-        hx += sep
-        text_draw(&v.small_text, hx, hy + (HINT_H - v.small_text.size) * 0.5 - 1, item, TEXT_FAINT, v.scale)
-        hx += iw
-    }
-    text_flush(&v.small_text, p)
 
     c := _canvas(v)
     if v.count == 0 {
@@ -1886,7 +1876,7 @@ _timeline_paint :: proc(v: ^Perf_View, r: common.Rect) {
     for ; origin + tick <= v.view.start + v.view.span; tick += step {
         x := math.round(_x_of(v, c, origin + tick))
         painter.rect(p, {x, c.y + RULER_H, 1, c.h - RULER_H}, LINE)
-        text_draw(b, x + 4, c.y + 5, _time_text(tick, step), TEXT_DIM, v.scale)
+        text_draw(b, x + 4, c.y + 5, _time_text(tick, step), TEXT_FAINT, v.scale)
         for m in 1 ..< MINOR_TICKS {
             mx := x + f32(f64(m) * step / MINOR_TICKS / v.view.span * f64(c.w))
             painter.rect(p, {mx, c.y + RULER_H - 4, 1, 4}, C_OTHER)
@@ -1924,12 +1914,18 @@ _timeline_paint :: proc(v: ^Perf_View, r: common.Rect) {
             fill = BTN_ON
         }
         if !same_px {
-            painter.rect(p, {fx0, lane_y + 1, fw - (1 if fw > 3 else 0), FRAME_LANE_H - 2}, fill)
+            painter.rect(p, {fx0, lane_y + 1, fw - (1 if fw > 3 else 0), FRAME_LANE_H - 2}, fill, RADIUS_SM if fw > 8 else 0)
         }
-        if fw > 70 {
-            caption := fmt.tprintf("Frame %d   %s", i, _fmt_t(work_ns(f)))
+        if fw > 14 {
             vx := max(fx0, c.x) + 5
-            text_draw(b, vx, lane_y + 3, text_fit(b, caption, min(fx1, right) - vx - 4), TEXT, v.scale)
+            room := min(fx1, right) - vx - 5
+            name := fmt.tprintf("Frame %d", i)
+            for caption in ([3]string{fmt.tprintf("%s  %s", name, _fmt_t(work_ns(f))), name, name[len("Frame "):]}) {
+                if text_width(b, caption) <= room {
+                    text_draw(b, vx, _text_y(b, lane_y + FRAME_LANE_H * 0.5), caption, TEXT, v.scale)
+                    break
+                }
+            }
         }
         if same_px {
             continue
@@ -1967,13 +1963,18 @@ _timeline_paint :: proc(v: ^Perf_View, r: common.Rect) {
             }
             a := max(x0, c.x - 2)
             w := min(x1, right + 2) - a
-            painter.rect(p, {a, y, w - (1 if w > 3 else 0), LANE_H - 2}, color)
+            painter.rect(p, {a, y, w - (1 if w > 3 else 0), LANE_H - 2}, color, 2 if w > 8 else 0)
             last_px[d] = x1
-            if w > 28 {
+            if w > 20 {
+                tx := max(a, c.x) + 5
+                room := min(x1, right) - tx - 5
                 name := _event_bar_label(v, e)
-                full := fmt.tprintf("%s  %s", name, _fmt_t(f64(e.dur)))
-                caption := full if text_width(b, full) + 10 < w else text_fit(b, name, w - 9)
-                text_draw(b, a + 5, y + 3, caption, TEXT_FAINT if dim else ON_BAND, v.scale)
+                for caption in ([3]string{fmt.tprintf("%s  %s", name, _fmt_t(f64(e.dur))), name, _zone_label(v, e.zone, e.owner)}) {
+                    if text_width(b, caption) <= room {
+                        text_draw(b, tx, _text_y(b, y + (LANE_H - 2) * 0.5), caption, TEXT_FAINT if dim else _ink_on(color), v.scale)
+                        break
+                    }
+                }
             }
         }
         text_flush(b, p)
@@ -2034,8 +2035,7 @@ _series :: proc(f: ^telemetry.Frame, series: Memory_Series) -> f64 {
 _memory_lane :: proc(v: ^Perf_View, p: painter.Painter, c: common.Rect) {
     y0 := _memory_top(v)
     h := MEM_LANE_H
-    painter.rect(p, {c.x, y0 - 2, c.w, h + 6}, BG)
-    painter.rect(p, {c.x, y0, c.w, h}, C_TRACK)
+    painter.rect(p, {c.x, y0, c.w, h}, SURFACE_WELL)
     a := max(0, _lower_start(v, v.view.start) - 1)
     z := min(v.count - 1, max(0, _lower_start(v, v.view.start + v.view.span) - 1))
     if z < a {
@@ -2043,6 +2043,7 @@ _memory_lane :: proc(v: ^Perf_View, p: painter.Painter, c: common.Rect) {
     }
     stride := max(1, (z - a) / int(max(c.w * 2, 1)))
     painter.push_clip(p, {c.x, y0, c.w, h}, .Scissor)
+    defer painter.pop_clip(p)
     for series in Memory_Series {
         color := C_HEAP if series == .Heap else C_PRIVATE
         lo, hi := f64(1e300), f64(-1e300)
@@ -2067,33 +2068,35 @@ _memory_lane :: proc(v: ^Perf_View, p: painter.Painter, c: common.Rect) {
             prev_y = y
         }
     }
-    painter.pop_clip(p)
+}
 
-    i := z
+@(private = "file")
+_memory_legend :: proc(v: ^Perf_View, p: painter.Painter, right, cy, left: f32) -> f32 {
+    if !v.memory_on || v.count == 0 {
+        return right
+    }
+    b := &v.body_text
+    i := clamp(_lower_start(v, v.view.start + v.view.span) - 1, 0, v.count - 1)
     if v.tl_hover.kind == .Memory {
         i = v.tl_hover.frame
-    } else if v.sel_frame >= a && v.sel_frame <= z {
+    } else if v.sel_frame >= 0 {
         i = v.sel_frame
     }
-    f := _frame_of(i)
-    b := &v.flame_text
-    parts := [3]string{fmt.tprintf("heap %s", _bytes(f.memory.live_bytes)), fmt.tprintf("private %s", _bytes(i64(f.memory.private_bytes))), fmt.tprintf("%d allocs   frame %d", f.memory.allocs, i)}
-    colors := [3]Color{C_HEAP, C_PRIVATE, {}}
-    w := f32(8)
-    for part, k in parts {
-        w += (11 if colors[k].a > 0 else 0) + text_width(b, part) + 14
+    m := _frame_of(i).memory
+    parts := [2]string{fmt.tprintf("Heap %s", _bytes(m.live_bytes)), fmt.tprintf("Private %s", _bytes(i64(m.private_bytes)))}
+    colors := [2]Color{C_HEAP, C_PRIVATE}
+    x := right
+    if right - text_width(b, parts[0]) - text_width(b, parts[1]) - 50 < left {
+        return right
     }
-    painter.rect(p, {c.x + 4, y0 + 2, w, 15}, Color{32, 33, 36, 217})
-    x := c.x + 9
-    for part, k in parts {
-        if colors[k].a > 0 {
-            painter.rect(p, {x, y0 + 6, 7, 7}, colors[k])
-            x += 11
-        }
-        text_draw(b, x, y0 + 4, part, TEXT if colors[k].a > 0 else TEXT_DIM, v.scale)
-        x += text_width(b, part) + 14
+    #reverse for part, k in parts {
+        x -= text_width(b, part)
+        text_draw(b, x, _text_y(b, cy), part, TEXT_DIM, v.scale)
+        x -= 13
+        painter.rect(p, {x, cy - 4, 8, 8}, colors[k], 2)
+        x -= 12
     }
-    text_flush(b, p)
+    return x
 }
 
 @(private = "file")
@@ -2101,11 +2104,26 @@ _chip :: proc(v: ^Perf_View, p: painter.Painter, x: ^f32, cy: f32, caption: stri
     b := &v.body_text
     w := text_width(b, caption) + 16
     rect := common.Rect{x^, cy - 10, w, 20}
-    fill := BTN_ON if on else (C_BTN_HOVER if _hover(v, rect) else C_BTN)
-    painter.rect(p, rect, fill, 4)
-    text_draw(b, x^ + 8, cy - b.size * 0.62, caption, TEXT, v.scale)
+    hot := _hover(v, rect)
+    if on {
+        painter.rect(p, rect, ROW_SELECT, RADIUS_MD)
+    } else if hot {
+        painter.rect(p, rect, C_BTN_HOVER, RADIUS_MD)
+    }
+    text_draw(b, x^ + 8, _text_y(b, cy), caption, TEXT if on || hot else TEXT_DIM, v.scale)
     _hit_add(&v.crumb_hits, rect, kind, value)
-    x^ += w + 6
+    x^ += w + 2
+}
+
+@(private = "file")
+_frames_shown :: proc(v: ^Perf_View) -> (from, to: int) {
+    end := v.view.start + v.view.span
+    from = max(0, _lower_start(v, v.view.start) - 1)
+    if from < v.count - 1 && _frame_end(v, from) < v.view.start {
+        from += 1
+    }
+    to = clamp(_lower_start(v, end) - 1, from, v.count - 1)
+    return
 }
 
 @(private = "file")
@@ -2113,37 +2131,54 @@ _paint_crumbs :: proc(v: ^Perf_View, p: painter.Painter, r: common.Rect) {
     b := &v.body_text
     clear(&v.crumb_hits)
     cy := r.y + CRUMB_H * 0.5
-    ty := cy - b.size * 0.62
+    ty := _text_y(b, cy)
 
-    tools_w := 5 + 12 + 5 + text_width(b, "Memory lane") + 7
-    tools_x := r.x + r.w - 10 - tools_w
-    _toggle(v, p, b, &v.crumb_hits, tools_x, cy, "Memory lane", C_HEAP, v.memory_on, .Memory_Lane)
-    if v.stack_len > 0 {
-        back := fmt.tprintf("Esc: back (%d)", v.stack_len)
-        tools_x -= text_width(b, back) + 10
-        text_draw(b, tools_x, ty, back, TEXT_FAINT, v.scale)
+    path: [telemetry.MAX_DEPTH]int
+    n := 0
+    evs: []telemetry.Event
+    used := r.x + 12 + text_width(b, "Timeline") + 9
+    if v.sel_frame >= 0 {
+        used += text_width(b, fmt.tprintf("Frame %s", _fmt_n(v.sel_frame))) + 18
+        if v.has_call {
+            evs = _events(v.call.frame)
+            n = _ancestors(evs, v.call.event, path[:])
+            for at in path[:n] {
+                used += text_width(b, _zone_label(v, evs[at].zone, evs[at].owner)) + 28
+            }
+        }
+    }
+    back := "Esc to step back"
+    right := _memory_legend(v, p, r.x + r.w - 12, cy, used + 16)
+    if v.stack_len > 0 && right - text_width(b, back) - 22 > used {
+        right -= text_width(b, back) + 6
+        text_draw(b, right, ty, back, TEXT_FAINT, v.scale)
     }
 
-    x := r.x + 10
+    x := r.x + 12
+    text_strong(b, x, ty, "Timeline", TEXT, v.scale)
+    x += text_width(b, "Timeline") + 9
     if v.sel_frame < 0 {
-        caption := "Following the newest frames. Click a frame or a call to inspect it." if v.follow else "Click a frame or a call to inspect it."
-        text_draw(b, x, ty, text_fit(b, caption, tools_x - x - 10), TEXT_FAINT, v.scale)
+        if v.count > 0 {
+            from, to := _frames_shown(v)
+            caption := fmt.tprintf("Frame %s", _fmt_n(from)) if from == to else fmt.tprintf("Frames %s to %s", _fmt_n(from), _fmt_n(to))
+            span := _fmt_t(v.view.span)
+            if x + text_width(b, caption) + 8 + text_width(b, span) < right {
+                text_draw(b, x, ty, caption, TEXT_DIM, v.scale)
+                text_draw(b, x + text_width(b, caption) + 8, ty, span, TEXT_FAINT, v.scale)
+            }
+        }
         text_flush(b, p)
         return
     }
-    frame_caption := fmt.tprintf("Frame %d", v.sel_frame)
-    _chip(v, p, &x, cy, frame_caption, !v.has_call, .Crumb_Frame, 0)
+    _chip(v, p, &x, cy, fmt.tprintf("Frame %s", _fmt_n(v.sel_frame)), !v.has_call, .Crumb_Frame, 0)
     if v.has_call {
-        evs := _events(v.call.frame)
-        path: [telemetry.MAX_DEPTH]int
-        n := _ancestors(evs, v.call.event, path[:])
-        room := tools_x - 16 - x
+        room := right - 16 - x
         first := 0
         for first < n - 1 {
             need := text_width(b, "...") + 12 if first > 0 else 0
             for d in first ..< n {
                 ev := evs[path[d]]
-                need += 12 + text_width(b, _zone_label(v, ev.zone, ev.owner)) + 22
+                need += 10 + text_width(b, _zone_label(v, ev.zone, ev.owner)) + 18
             }
             if need <= room {
                 break
@@ -2151,13 +2186,13 @@ _paint_crumbs :: proc(v: ^Perf_View, p: painter.Painter, r: common.Rect) {
             first += 1
         }
         if first > 0 {
-            text_draw(b, x, ty, ">", TEXT_FAINT, v.scale)
+            _crumb_arrow(p, x, cy)
             text_draw(b, x + 12, ty, "...", TEXT_FAINT, v.scale)
             x += 12 + text_width(b, "...") + 6
         }
         for d in first ..< n {
-            text_draw(b, x, ty, ">", TEXT_FAINT, v.scale)
-            x += 12
+            _crumb_arrow(p, x, cy)
+            x += 10
             ev := evs[path[d]]
             _chip(v, p, &x, cy, _zone_label(v, ev.zone, ev.owner), d == n - 1, .Crumb_Call, path[d])
         }
@@ -2166,15 +2201,22 @@ _paint_crumbs :: proc(v: ^Perf_View, p: painter.Painter, r: common.Rect) {
 }
 
 @(private = "file")
+_crumb_arrow :: proc(p: painter.Painter, x, cy: f32) {
+    painter.line(p, {x + 3, cy - 3}, {x + 6, cy}, TEXT_FAINT, 1.1)
+    painter.line(p, {x + 6, cy}, {x + 3, cy + 3}, TEXT_FAINT, 1.1)
+}
+
+@(private = "file")
 _tips_paint :: proc(v: ^Perf_View, r: common.Rect) {
     if v.drag.kind != .None {
         return
     }
+    tools_tip_paint(&v.tools, v.root.rect)
     lines := make([dynamic]string, 0, 8, context.temp_allocator)
     switch {
     case v.side_hover.kind == .Zone:
         zone := telemetry.Zone(v.side_hover.value)
-        append(&lines, fmt.tprintf("%v", zone))
+        append(&lines, _zone_name(zone))
         append(&lines, fmt.tprintf("avg %s ms per frame", _ms_num(_avg(v, zone))))
         append(&lines, fmt.tprintf("peak %s ms in frame %d", _ms_num(v.stats.peak[zone]), v.stats.peak_at[zone]))
         append(&lines, "click: show per frame   double-click: open peak frame")
@@ -2377,8 +2419,9 @@ perf_sync :: proc(p: ^Panel, dt: f32) {
     v.scale = p.win.scale if p.win.scale > 0 else 1
     mx, my := p.win.input.mouse_x, p.win.input.mouse_y
     v.mouse = {mx, my}
+    tools_sync(&v.tools, v.mouse, v.scale, dt)
 
-    bar_h := BAR_H + (BANNER_H if v.info.limit_hit else 0)
+    bar_h := tools_bar_height(v.info)
     if v.bar.rect.h != bar_h {
         v.bar->style()->set_height(bar_h)
     }
@@ -2395,7 +2438,7 @@ perf_sync :: proc(p: ^Panel, dt: f32) {
     v.strip_hover = -1
     v.tl_hover = {}
     v.side_hover = {}
-    if v.drag.kind == .None {
+    if v.drag.kind == .None && v.tools.popup == .None {
         if common.rect_intersect(_strip_plot(v), mx, my) {
             i := _strip_index(v, mx)
             if i >= 0 && i < v.count {
@@ -2480,8 +2523,8 @@ _sb_hit :: proc(sb: ^Side_Builder, r: common.Rect, kind: Hit_Kind, value := 0, p
 
 @(private = "file")
 _sb_link :: proc(sb: ^Side_Builder, x, y: f32, s: string, frame: int) -> f32 {
-    w := _sb_text(sb, x, y, s, TEXT)
-    append(&sb.v.side_items, Side_Item{kind = .Dots, rect = {x, y + 14, w, 1}, color = TEXT_FAINT})
+    w := _sb_text(sb, x, y, s, ACCENT)
+    append(&sb.v.side_items, Side_Item{kind = .Dots, rect = {x, y + 14, w, 1}, color = ACCENT})
     _sb_hit(sb, {x, y - 2, w, 18}, .Frame, frame)
     return w
 }
@@ -2515,7 +2558,8 @@ _sb_counters :: proc(sb: ^Side_Builder, f: ^telemetry.Frame) {
         if f.counters[c] == 0 {
             continue
         }
-        append(&facts, Fact{fmt.tprint(c), fmt.tprintf("%d", f.counters[c]), -1, ""})
+        name, _ := strings.replace_all(fmt.tprint(c), "_", " ", context.temp_allocator)
+        append(&facts, Fact{name, fmt.tprintf("%d", f.counters[c]), -1, ""})
     }
     if len(facts) == 0 {
         return
@@ -2531,12 +2575,10 @@ _sb_facts :: proc(sb: ^Side_Builder, facts: []Fact) {
         if fact.frame >= 0 {
             link_w := text_width(&sb.v.body_text, fact.value)
             note_w := text_width(&sb.v.body_text, fact.note) + 8 if fact.note != "" else 0
-            x := sb.right - link_w - note_w
+            _sb_link(sb, sb.right - link_w - note_w, sb.y, fact.value, fact.frame)
             if fact.note != "" {
-                _sb_text(sb, x, sb.y, fact.note, TEXT_DIM)
-                x += note_w
+                _sb_right(sb, sb.right, sb.y, fact.note, TEXT)
             }
-            _sb_link(sb, x, sb.y, fact.value, fact.frame)
         } else {
             _sb_right(sb, sb.right, sb.y, fact.value, TEXT)
         }
@@ -2545,11 +2587,17 @@ _sb_facts :: proc(sb: ^Side_Builder, facts: []Fact) {
 }
 
 @(private = "file")
-_sb_section :: proc(sb: ^Side_Builder, title, columns: string) {
+_sb_section :: proc(sb: ^Side_Builder, title, column: string, second := "") {
     sb.y += 18
     _sb_text(sb, sb.left, sb.y, title, TEXT)
-    if columns != "" {
-        _sb_right(sb, sb.right, sb.y + 1, columns, TEXT_FAINT, .Small)
+    _sb_text(sb, sb.left + 0.45, sb.y, title, TEXT)
+    right := sb.right
+    if second != "" {
+        _sb_right(sb, right, sb.y + 1, second, TEXT_FAINT, .Small)
+        right -= 48
+    }
+    if column != "" {
+        _sb_right(sb, right, sb.y + 1, column, TEXT_FAINT, .Small)
     }
     sb.y += 22
 }
@@ -2611,7 +2659,7 @@ _build_tree :: proc(v: ^Perf_View, a, b: int, t0, t1: f64, ranged: bool) -> [dyn
 @(private = "file")
 _sb_zones :: proc(sb: ^Side_Builder, title: string, a, b: int, t0, t1: f64, mode: Tree_Mode) {
     v := sb.v
-    _sb_section(sb, title, "ms / frame    calls" if mode == .Window else "ms      calls")
+    _sb_section(sb, title, "ms / frame" if mode == .Window else "ms", "calls")
     nodes := _build_tree(v, a, b, t0, t1, mode == .Range)
     frames := f64(b - a + 1)
     walk :: proc(sb: ^Side_Builder, nodes: []Tree_Node, at: i32, depth: int, frames: f64, mode: Tree_Mode) {
@@ -2868,33 +2916,18 @@ _side_build :: proc(v: ^Perf_View) {
         sorted := slice.clone(works, context.temp_allocator)
         slice.sort(sorted)
         p95 := sorted[min(len(sorted) - 1, int(f64(len(sorted)) * 0.95))]
-        p95_at := v.count - 1
-        for i := v.count - 1; i >= 0; i -= 1 {
-            if works[i] >= p95 {
-                p95_at = i
-                break
-            }
-        }
-        state := "stopped"
-        if v.info.capturing {
-            state = "recording, following live" if v.follow else "recording, view held"
-        }
         from, to := _data_bounds(v)
-        _sb_header(&sb, "Recording", state)
-        _sb_facts(&sb, {
-            {"Frames", fmt.tprintf("%d", v.count), -1, ""},
-            {"Duration", _fmt_t(to - from), -1, ""},
-            {"Calls", fmt.tprintf("%d", v.info.events), -1, ""},
-            {"Capture size", fmt.tprintf("%s%s", _bytes(v.info.bytes), " of 2 GB" if v.info.limited else ""), -1, ""},
-            {"Reserved", _bytes(v.info.reserved), -1, ""},
-        })
+        _sb_header(&sb, "Recording", fmt.tprintf("%s frames in %s, %s calls", _fmt_n(v.count), _fmt_t(to - from), _fmt_n(int(v.info.events))))
+        sb.y -= 14
         _sb_section(&sb, "Frame time", "")
         _sb_facts(&sb, {
             {"Average", _fmt_t(sum / f64(v.count)), -1, ""},
-            {"p95", _fmt_t(p95), p95_at, ""},
-            {"Worst", fmt.tprintf("Frame %d", worst), worst, _fmt_t(works[worst])},
-            {"Over 16.6 ms", fmt.tprintf("%d of %d", over, v.count), -1, ""},
+            {"95th percentile", _fmt_t(p95), -1, ""},
+            {"Slowest", fmt.tprintf("Frame %d", worst), worst, _fmt_t(works[worst])},
         })
+        _sb_text(&sb, sb.left, sb.y, "Over 16.6 ms", TEXT_DIM)
+        _sb_right(&sb, sb.right, sb.y, fmt.tprintf("%s of %s", _fmt_n(over), _fmt_n(v.count)), C_OVER if over > 0 else TEXT)
+        sb.y += 20
         a := max(0, v.count - SUMMARY_FRAMES)
         _sb_zones(&sb, fmt.tprintf("Zones, last %d frames", v.count - a), a, v.count - 1, 0, 0, .Window)
         _sb_memory(&sb, v.count - 1)
@@ -2937,6 +2970,7 @@ _side_paint :: proc(v: ^Perf_View, r: common.Rect) {
             _caret(p, rect, item.color, item.open)
         case .Spark:
             _spark(v, p, rect, item)
+        case .Icon, .Cap:
         }
     }
     text_flush(&v.title_text, p)
